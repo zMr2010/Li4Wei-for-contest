@@ -86,15 +86,56 @@ data class Sphere4(val id: String, val center: Vec4, val radius: Double) {
     init { require(radius.isFinite() && radius > 0.0 && (0..3).all { center[it].isFinite() }) }
 }
 data class MeshData(val positions: List<Vec3>, val normals: List<Vec3>, val indices: IntArray)
-data class BoxSection(val source: Box4, val vertices: List<Vec3>, val edges: List<Pair<Vec3, Vec3>>, val mesh: MeshData)
+data class BoxSection(val source: Box4, val vertices: List<Vec3>, val edges: List<Pair<Vec3, Vec3>>, val mesh: MeshData) {
+    internal var collisionBounds: SectionCollisionBounds? = null
+        private set
+
+    internal constructor(source: Box4, vertices: List<Vec3>, edges: List<Pair<Vec3, Vec3>>, mesh: MeshData,
+                         collisionBounds: SectionCollisionBounds?) : this(source, vertices, edges, mesh) {
+        this.collisionBounds = collisionBounds
+    }
+}
 data class SphereSection(val source: Sphere4, val center: Vec3, val radius: Double)
+
+private const val COLLISION_DISTANCE_SQUARED_TOLERANCE = 1e-10
+private const val COLLISION_PLANE_TOLERANCE = 1e-9
+private const val TRIANGLE_EDGE_TOLERANCE = 1e-10
+
+/** Encloses the collision mesh and the interior permitted by its six axial face normals. */
+internal class SectionCollisionBounds(private val lower: Vec3, private val upper: Vec3) {
+    fun excludes(bottom: Vec3, top: Vec3, endBottom: Vec3, endTop: Vec3, radius: Double): Boolean {
+        if (radius * radius == Double.POSITIVE_INFINITY) return false
+        val minX = min(bottom.x, endBottom.x)
+        val maxX = max(bottom.x, endBottom.x)
+        val minY = min(min(bottom.y, top.y), min(endBottom.y, endTop.y))
+        val maxY = max(max(bottom.y, top.y), max(endBottom.y, endTop.y))
+        val minZ = min(bottom.z, endBottom.z)
+        val maxZ = max(bottom.z, endBottom.z)
+        // Radius plus sqrt of the squared-distance tolerance is an upper bound.
+        val reach = radius + sqrt(COLLISION_DISTANCE_SQUARED_TOLERANCE) + 2.0 * COLLISION_PLANE_TOLERANCE
+        return separated(lower.x, upper.x, minX, maxX, reach) ||
+            separated(lower.y, upper.y, minY, maxY, reach) ||
+            separated(lower.z, upper.z, minZ, maxZ, reach)
+    }
+
+    private fun separated(meshMin: Double, meshMax: Double, sweepMin: Double, sweepMax: Double, reach: Double): Boolean {
+        // The triangle test allows barycentric coordinates to extend slightly past an edge.
+        val edgeAllowance = 3.0 * TRIANGLE_EDGE_TOLERANCE * max(meshMax - meshMin, sweepMax - sweepMin)
+        val tolerance = reach + edgeAllowance
+        return meshMin - sweepMax > tolerance || sweepMin - meshMax > tolerance
+    }
+}
 
 object SliceGeometry {
     private data class Plane(val normal: Vec3, val limit: Double)
 
     /** Substitute world(q) into all eight box inequalities, then intersect plane triples.
      * These are true convex sections, never projections of off-plane vertices or edges. */
-    fun sliceBox(box: Box4, frame: SliceFrame): BoxSection? {
+    fun sliceBox(box: Box4, frame: SliceFrame): BoxSection? = sliceBox(box, frame, cacheBounds = false)
+
+    internal fun sliceCollisionBox(box: Box4, frame: SliceFrame): BoxSection? = sliceBox(box, frame, cacheBounds = true)
+
+    private fun sliceBox(box: Box4, frame: SliceFrame, cacheBounds: Boolean): BoxSection? {
         val scale = max(1.0, (0..3).maxOf { box.halfExtents[it] })
         val epsilon = 1e-8 * scale
         val planes = mutableListOf<Plane>()
@@ -165,7 +206,31 @@ object SliceGeometry {
         }
         val usedVertices = faces.flatMap { it.first }.distinct().map { vertices[it] }
         return BoxSection(box, usedVertices, edgeIndices.map { vertices[it.first] to vertices[it.second] },
-            MeshData(positions, normals, indices.toIntArray()))
+            MeshData(positions, normals, indices.toIntArray()),
+            if (cacheBounds) collisionBounds(box, usedVertices, faces) else null)
+    }
+
+    private fun collisionBounds(box: Box4, vertices: List<Vec3>, faces: List<Pair<List<Int>, Vec3>>): SectionCollisionBounds? {
+        if (!box.solid) return null
+        var axes = 0
+        for ((_, normal) in faces) {
+            // A face with a component of at least one half bounds its axis to within
+            // twice the point-in-polytope tolerance. Arbitrary meshes still take the narrow phase.
+            axes = axes or when {
+                normal.y == 0.0 && normal.z == 0.0 && normal.x >= .5 -> 1
+                normal.y == 0.0 && normal.z == 0.0 && normal.x <= -.5 -> 2
+                normal.x == 0.0 && normal.z == 0.0 && normal.y >= .5 -> 4
+                normal.x == 0.0 && normal.z == 0.0 && normal.y <= -.5 -> 8
+                normal.x == 0.0 && normal.y == 0.0 && normal.z >= .5 -> 16
+                normal.x == 0.0 && normal.y == 0.0 && normal.z <= -.5 -> 32
+                else -> 0
+            }
+        }
+        if (axes != 63) return null
+        return SectionCollisionBounds(
+            Vec3(vertices.minOf { it.x }, vertices.minOf { it.y }, vertices.minOf { it.z }),
+            Vec3(vertices.maxOf { it.x }, vertices.maxOf { it.y }, vertices.maxOf { it.z }),
+        )
     }
 
     fun sliceSphere(sphere: Sphere4, frame: SliceFrame): SphereSection? {
@@ -181,11 +246,17 @@ object SliceGeometry {
         if (!section.source.solid) return false
         val bottom = feet + Vec3(0.0, radius, 0.0)
         val top = feet + Vec3(0.0, height - radius, 0.0)
-        if (inside(section.mesh, bottom) || inside(section.mesh, top)) return true
+        return intersectsCapsuleCenters(section, bottom, top, radius)
+    }
+
+    private fun intersectsCapsuleCenters(section: BoxSection, bottom: Vec3, top: Vec3, radius: Double): Boolean {
+        if (section.collisionBounds?.excludes(bottom, top, bottom, top, radius) == true) return false
         val mesh = section.mesh
+        if (inside(mesh, bottom) || inside(mesh, top)) return true
+        val limit = radius * radius + COLLISION_DISTANCE_SQUARED_TOLERANCE
         for (i in mesh.indices.indices step 3) {
             if (segmentTriangleDistanceSquared(bottom, top, mesh.positions[mesh.indices[i]],
-                    mesh.positions[mesh.indices[i + 1]], mesh.positions[mesh.indices[i + 2]]) <= radius * radius + 1e-10) return true
+                    mesh.positions[mesh.indices[i + 1]], mesh.positions[mesh.indices[i + 2]]) <= limit) return true
         }
         return false
     }
@@ -196,21 +267,22 @@ object SliceGeometry {
                                endHeight: Double = height): Boolean {
         require(radius > 0.0 && height >= 2.0 * radius && endHeight >= 2.0 * radius)
         if (!section.source.solid) return false
-        if (intersectsCapsule(section, start, radius, height) || intersectsCapsule(section, end, radius, endHeight)) return true
-        if ((end - start).lengthSquared() < 1e-16 && abs(endHeight - height) < 1e-12) return false
         val a = start + Vec3(0.0, radius, 0.0); val b = start + Vec3(0.0, height - radius, 0.0)
         val c = end + Vec3(0.0, endHeight - radius, 0.0); val d = end + Vec3(0.0, radius, 0.0)
+        if (section.collisionBounds?.excludes(a, b, d, c, radius) == true) return false
+        if (intersectsCapsuleCenters(section, a, b, radius) || intersectsCapsuleCenters(section, d, c, radius)) return true
+        if ((end - start).lengthSquared() < 1e-16 && abs(endHeight - height) < 1e-12) return false
         val mesh = section.mesh
+        val limit = radius * radius + COLLISION_DISTANCE_SQUARED_TOLERANCE
         for (i in mesh.indices.indices step 3) {
             val p = mesh.positions[mesh.indices[i]]; val q = mesh.positions[mesh.indices[i + 1]]; val r = mesh.positions[mesh.indices[i + 2]]
-            if (triangleDistanceSquared(a, b, c, p, q, r) <= radius * radius + 1e-10 ||
-                triangleDistanceSquared(a, c, d, p, q, r) <= radius * radius + 1e-10) return true
+            if (triangleDistanceSquared(a, b, c, p, q, r) <= limit || triangleDistanceSquared(a, c, d, p, q, r) <= limit) return true
         }
         return false
     }
 
     private fun inside(mesh: MeshData, point: Vec3): Boolean = mesh.positions.indices.all {
-        mesh.normals[it].dot(point - mesh.positions[it]) <= 1e-9
+        mesh.normals[it].dot(point - mesh.positions[it]) <= COLLISION_PLANE_TOLERANCE
     }
 
     private fun triangleDistanceSquared(a: Vec3, b: Vec3, c: Vec3, p: Vec3, q: Vec3, r: Vec3): Double = minOf(
@@ -228,7 +300,8 @@ object SliceGeometry {
             val q = relative.cross(ab)
             val v = direction.dot(q) / determinant
             val t = ac.dot(q) / determinant
-            if (u >= -1e-10 && v >= -1e-10 && u + v <= 1.0 + 1e-10 && t in 0.0..1.0) return 0.0
+            if (u >= -TRIANGLE_EDGE_TOLERANCE && v >= -TRIANGLE_EDGE_TOLERANCE &&
+                u + v <= 1.0 + TRIANGLE_EDGE_TOLERANCE && t in 0.0..1.0) return 0.0
         }
         return minOf(pointTriangleDistanceSquared(start, a, b, c), pointTriangleDistanceSquared(end, a, b, c),
             segmentDistanceSquared(start, end, a, b), segmentDistanceSquared(start, end, b, c), segmentDistanceSquared(start, end, c, a))

@@ -4,7 +4,8 @@ enum class PalmAction {
     RESET_ANGLE, TOGGLE_REFERENCE, CONTEXT, LEVEL_LIST, BACK,
     /** Visible map slots; the viewport maps them to stable absolute level indices. */
     LEVEL_1, LEVEL_2, LEVEL_3, LEVEL_4, LEVEL_5, LEVEL_6, LEVEL_7, LEVEL_8, LEVEL_9,
-    PREVIOUS_GROUP, NEXT_GROUP, TOGGLE_THEME,
+    PREVIOUS_GROUP, NEXT_GROUP, TOGGLE_THEME, DRAW_AREA, CONFIRM_AREA,
+    HAND_SETTINGS, SELECT_PINCH, SELECT_POKE, SELECT_DWELL, SELECT_CONTROLLER,
 }
 
 /** Normalized panel coordinates with positive depth in front of the panel. */
@@ -70,7 +71,19 @@ object PalmPanelLayout {
         NormalizedButtonRect(PalmAction.TOGGLE_REFERENCE, .52, .20, .96, .46),
         NormalizedButtonRect(PalmAction.CONTEXT, .04, .51, .48, .76),
         NormalizedButtonRect(PalmAction.LEVEL_LIST, .52, .51, .96, .76),
-        NormalizedButtonRect(PalmAction.TOGGLE_THEME, .28, .80, .72, .975),
+        NormalizedButtonRect(PalmAction.TOGGLE_THEME, .04, .80, .48, .975),
+        NormalizedButtonRect(PalmAction.DRAW_AREA, .52, .80, .96, .975),
+        NormalizedButtonRect(PalmAction.HAND_SETTINGS, .69, .025, .96, .165),
+    ))
+    val boundarySetup = PalmPanelSpec(560, 172, .38, listOf(
+        NormalizedButtonRect(PalmAction.DRAW_AREA, .04, .57, .96, .93),
+    ))
+    val drawBoundary = PalmPanelSpec(560, 244, .34, listOf(
+        NormalizedButtonRect(PalmAction.BACK, .30, .72, .70, .95),
+    ))
+    val reviewBoundary = PalmPanelSpec(560, 244, .34, listOf(
+        NormalizedButtonRect(PalmAction.BACK, .04, .72, .48, .95),
+        NormalizedButtonRect(PalmAction.CONFIRM_AREA, .52, .72, .96, .95),
     ))
     val levelActions = listOf(PalmAction.LEVEL_1, PalmAction.LEVEL_2, PalmAction.LEVEL_3,
         PalmAction.LEVEL_4, PalmAction.LEVEL_5, PalmAction.LEVEL_6,

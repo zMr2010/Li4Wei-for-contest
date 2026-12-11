@@ -12,43 +12,68 @@ import kotlin.math.cos
 import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
-import kotlin.math.pow
 import kotlin.math.sin
 
 /** CPU-only exact section authoring. Native consumes opaque sRGB xyzrgba triangle vertices. */
 object VrSceneBuilder {
+    internal data class WorldMesh(val vertices: FloatArray, val annotationFirstVertex: Int)
+    internal data class ReferenceMeshes(val vertices: FloatArray, val planeFirstVertex: Int)
+
     fun build(game: FourthwardGame, showReference: Boolean, theme: UiThemeMode = UiThemeMode.LIGHT): FloatArray {
-        val sections = game.sections()
+        val world = buildWorld(game)
+        val references = buildReferences(game, showReference, theme)
+        val planeOffset = references.planeFirstVertex * 7
+        val annotationOffset = world.annotationFirstVertex * 7
+        val output = FloatArray(world.vertices.size + references.vertices.size)
+        references.vertices.copyInto(output, endIndex = planeOffset)
+        world.vertices.copyInto(output, planeOffset, endIndex = annotationOffset)
+        references.vertices.copyInto(output, planeOffset + annotationOffset, startIndex = planeOffset)
+        world.vertices.copyInto(output, references.vertices.size + annotationOffset, startIndex = annotationOffset)
+        return output
+    }
+
+    internal fun buildWorld(game: FourthwardGame): WorldMesh {
+        val sections = game.renderSections()
         val spheres = game.visibleSpheres()
         val frame = game.frame
-        val head = game.trackedHead
         val color = game.level.goalColorArgb.toLong()
         val completed = game.completed
         val checkpoints = game.level.expedition?.checkpoints.orEmpty()
-        val firstPending = checkpoints.firstOrNull { it.id !in game.completedCheckpointIds }?.id
+        val reached = game.completedCheckpointIds
+        val firstPending = checkpoints.firstOrNull { it.id !in reached }?.id
         val markers = checkpoints.associate { checkpoint ->
             checkpoint.volume.id to BeaconStyle(
                 argbTint(checkpoint.colorArgb.toLong()),
-                checkpoint.id in game.completedCheckpointIds,
+                checkpoint.id in reached,
                 game.level.expedition?.ordered != true || checkpoint.id == firstPending,
             )
         }
-        val meshes = worldScene(sections, spheres, showReference, frame, head, color, completed, markers, game.goalReady, theme)
-        val output = FloatArray(meshes.sumOf { it.second.indices.size } * 7)
+        val meshes = worldScene(sections, spheres, frame, color, completed, markers, game.goalReady)
+        val output = pack(meshes)
+        return WorldMesh(output, output.size / 7 - meshes.last().indices.size)
+    }
+
+    internal fun buildReferences(game: FourthwardGame, showReference: Boolean, theme: UiThemeMode): ReferenceMeshes {
+        val floor = PaintedMesh()
+        val plane = PaintedMesh()
+        // The ground and player-aligned corners can move without changing the surrounding section.
+        addGroundReference(floor, game.frame, game.trackedHead, theme)
+        if (showReference) addPlayerZWReference(plane, game.trackedHead, -game.frame.origin.z)
+        return ReferenceMeshes(pack(listOf(floor, plane)), floor.indices.size)
+    }
+
+    private fun pack(meshes: List<PaintedMesh>): FloatArray {
+        val output = FloatArray(meshes.sumOf { it.indices.size } * 7)
         var cursor = 0
-        fun srgb(linear: Float): Float {
-            val value = linear.coerceIn(0f, 1f)
-            return if (value <= 0.0031308f) value * 12.92f else 1.055f * value.pow(1f / 2.4f) - 0.055f
-        }
-        for ((_, mesh) in meshes) for (index in mesh.indices) {
+        for (mesh in meshes) for (index in mesh.indices) {
             val point = mesh.positions[index]
             val rgba = mesh.colors[index]
             output[cursor++] = point.x.toFloat()
             output[cursor++] = point.y.toFloat()
             output[cursor++] = point.z.toFloat()
-            output[cursor++] = srgb(rgba[0])
-            output[cursor++] = srgb(rgba[1])
-            output[cursor++] = srgb(rgba[2])
+            output[cursor++] = rgba[0]
+            output[cursor++] = rgba[1]
+            output[cursor++] = rgba[2]
             output[cursor++] = rgba[3]
         }
         return output
@@ -76,6 +101,7 @@ private val LIGHT_FLOOR = argbTint(0x9da49d)
 private val LIGHT_GRID = argbTint(0x606b65)
 private val DARK_FLOOR = argbTint(0x202624)
 private val DARK_GRID = argbTint(0x47534d)
+private val FACE_LIGHT = Vec3(-.35, .82, .45)
 
 private fun argbTint(argb: Long): Tint {
     fun channel(shift: Int): Float {
@@ -85,30 +111,86 @@ private fun argbTint(argb: Long): Tint {
     return Tint(channel(16), channel(8), channel(0))
 }
 
-/** CPU scratch mesh, flattened to native triangle vertices by the builder. */
+/** Unit topology and fixed lighting shared by all world sphere sections. */
+private object WorldSphere {
+    private const val RINGS = SceneMaterials.SPHERE_RINGS
+    private const val SECTORS = SceneMaterials.SPHERE_SECTORS
+    private const val STRIDE = SECTORS + 1
+    private const val PALETTE_LIMIT = 16
+
+    val normals = Array((RINGS + 1) * STRIDE) { index ->
+        val latitude = PI * (index / STRIDE) / RINGS
+        val longitude = 2 * PI * (index % STRIDE) / SECTORS
+        Vec3(sin(latitude) * cos(longitude), cos(latitude), sin(latitude) * sin(longitude))
+    }
+    val indices = IntArray((RINGS - 1) * SECTORS * 6).also { indices ->
+        var cursor = 0
+        for (ring in 0 until RINGS) for (sector in 0 until SECTORS) {
+            val a = ring * STRIDE + sector
+            val b = a + STRIDE
+            if (ring > 0) {
+                indices[cursor++] = a
+                indices[cursor++] = a + 1
+                indices[cursor++] = b
+            }
+            if (ring < RINGS - 1) {
+                indices[cursor++] = a + 1
+                indices[cursor++] = b + 1
+                indices[cursor++] = b
+            }
+        }
+    }
+    private val palettes = object : LinkedHashMap<Tint, Array<FloatArray>>(PALETTE_LIMIT, .75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Tint, Array<FloatArray>>?) = size > PALETTE_LIMIT
+    }
+
+    fun palette(tint: Tint): Array<FloatArray> = synchronized(palettes) {
+        palettes.getOrPut(tint) {
+            val base = tint.color()
+            Array(normals.size) { index -> SceneMaterials.toSrgb(SceneMaterials.sphereLinear(base, normals[index])) }
+        }
+    }
+}
+
+/** Stores encoded colors once for reuse as the indexed triangles are packed. */
 private class PaintedMesh {
     val positions = mutableListOf<Vec3>()
-    val normals = mutableListOf<Vec3>()
     val indices = mutableListOf<Int>()
     val colors = mutableListOf<FloatArray>()
 
-
     fun face(vertices: List<Vec3>, normal: Vec3, tint: Tint, shaded: Boolean = false) {
+        val shade = if (shaded) .48 + .52 * max(0.0, normal.dot(FACE_LIGHT)) else 1.0
+        face(vertices, SceneMaterials.toSrgb(tint.color(shade)))
+    }
+
+    private fun face(vertices: List<Vec3>, color: FloatArray) {
         if (vertices.size < 3) return
         val first = positions.size
-        val shade = if (shaded) .48 + .52 * max(0.0, normal.dot(Vec3(-.35, .82, .45))) else 1.0
-        vertices.forEach { positions += it; normals += normal; colors += tint.color(shade) }
-        for (index in 1 until vertices.lastIndex) indices.addAll(listOf(first, first + index, first + index + 1))
+        for (point in vertices) {
+            positions += point
+            colors += color
+        }
+        for (index in 1 until vertices.lastIndex) {
+            indices += first
+            indices += first + index
+            indices += first + index + 1
+        }
     }
 
     fun section(section: BoxSection, tint: Tint) {
         val first = positions.size
+        var previousNormal: Vec3? = null
+        var color = FloatArray(0)
         section.mesh.positions.forEachIndexed { index, point ->
             val normal = section.mesh.normals[index]
-            positions += point; normals += normal
-            colors += tint.color(.48 + .52 * max(0.0, normal.dot(Vec3(-.35, .82, .45))))
+            if (normal != previousNormal) {
+                color = SceneMaterials.toSrgb(tint.color(.48 + .52 * max(0.0, normal.dot(FACE_LIGHT))))
+                previousNormal = normal
+            }
+            positions += point
+            colors += color
         }
-        indices.addAll(section.mesh.indices.map { it + first })
+        for (index in section.mesh.indices) indices += first + index
     }
 
     fun box(center: Vec3, half: Vec3, tint: Tint) {
@@ -164,35 +246,20 @@ private class PaintedMesh {
         val side = rawSide * (.5 * width / rawSide.length())
         val up = along.cross(side)
         val corners = listOf(side + up, side - up, (side + up) * -1.0, up - side)
+        val color = SceneMaterials.toSrgb(tint.color())
         for (index in 0..3) {
             val a = corners[index]; val b = corners[(index + 1) % 4]
-            val n = a + b
-            face(listOf(start + a, end + a, end + b, start + b), n * (1.0 / n.length()), tint)
+            face(listOf(start + a, end + a, end + b, start + b), color)
         }
-        face(corners.map { start + it }.reversed(), along * -1.0, tint)
-        face(corners.map { end + it }, along, tint)
+        face(corners.map { start + it }.reversed(), color)
+        face(corners.map { end + it }, color)
     }
 
     fun sphere(center: Vec3, radius: Double, tint: Tint) {
         val first = positions.size
-        val rings = SceneMaterials.SPHERE_RINGS; val sectors = SceneMaterials.SPHERE_SECTORS
-        val baseColor = tint.color()
-        for (ring in 0..rings) {
-            val latitude = PI * ring / rings
-            for (sector in 0..sectors) {
-                val longitude = 2 * PI * sector / sectors
-                val normal = Vec3(sin(latitude) * cos(longitude), cos(latitude), sin(latitude) * sin(longitude))
-                positions += (center + normal * radius)
-                normals += normal
-                colors += SceneMaterials.sphereLinear(baseColor, normal)
-            }
-        }
-        for (ring in 0 until rings) for (sector in 0 until sectors) {
-            val a = first + ring * (sectors + 1) + sector
-            val b = a + sectors + 1
-            if (ring > 0) indices.addAll(listOf(a, a + 1, b))
-            if (ring < rings - 1) indices.addAll(listOf(a + 1, b + 1, b))
-        }
+        for (normal in WorldSphere.normals) positions += center + normal * radius
+        colors.addAll(WorldSphere.palette(tint).asList())
+        for (index in WorldSphere.indices) indices += first + index
     }
 }
 
@@ -201,25 +268,18 @@ private class PaintedMesh {
 private fun worldScene(
     sections: List<BoxSection>,
     spheres: List<SphereSection>,
-    showReference: Boolean,
     frame: SliceFrame,
-    trackedHead: Vec3,
     goalColorArgb: Long,
     completed: Boolean,
     markers: Map<String, BeaconStyle>,
     goalReady: Boolean,
-    theme: UiThemeMode,
-): List<Pair<String, PaintedMesh>> {
+): List<PaintedMesh> {
     val solids = PaintedMesh()
     val edges = PaintedMesh()
     val roundSections = PaintedMesh()
-    val floorReference = PaintedMesh()
-    val planeReference = PaintedMesh()
     val goalAnnotation = PaintedMesh()
     val goalTint = argbTint(goalColorArgb).dimmed(if (goalReady) 1f else .22f)
 
-    // An explicitly observer-owned ground reference, not another projected 4D object.
-    addGroundReference(floorReference, frame, trackedHead, theme)
     sections.forEach { section ->
         val cool = section.source.id in setOf("tesseract-secondary", "study-long")
         val customTint = section.source.colorArgb?.let { argbTint(it.toLong()) }
@@ -245,15 +305,7 @@ private fun worldScene(
         if (marker != null) addBeaconAnnotation(goalAnnotation, section, -frame.origin.z, tint, marker.reached)
         if (isGoal) addGoalAnnotation(goalAnnotation, section, -frame.origin.z, goalTint, completed)
     }
-    if (showReference) addPlayerZWReference(planeReference, trackedHead, -frame.origin.z)
-    return listOf(
-        "GroundReference" to floorReference,
-        "SolidSections" to solids,
-        "TrueSectionEdges" to edges,
-        "SphereSections" to roundSections,
-        "PlayerZWReference" to planeReference,
-        "VisibleGoalAnnotation" to goalAnnotation,
-    )
+    return listOf(solids, edges, roundSections, goalAnnotation)
 }
 
 /** Paint is clipped to each exact convex section face; no trim spans a missing 4D section. */

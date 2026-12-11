@@ -5,22 +5,25 @@ import com.fourthward.game.core.SphereSection
 import com.fourthward.game.core.Vec3
 import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.sin
 
 /**
  * Navigational light, authored separately from the exact 4D section mesh.
  *
  * The native renderer draws these straight-alpha xyzrgba triangles with depth testing,
- * but without depth writes. Every anchor is obtained from the current real section;
- * there is deliberately no projected/off-slice marker or cached world-space trail.
+ * but without depth writes. Landmark positions come from actual sections. Guidance
+ * strokes stay near the player and disappear on completion or a new objective.
  */
 class VrWorldEffects {
     private var sceneKey: Pair<String, Long>? = null
     private var time = 0.0
     private var previousCompleted = false
+    private var previousDeaths = 0L
     private var previousCheckpoints = emptySet<String>()
     private val appearedAt = mutableMapOf<String, Double>()
     private val confirmedAt = mutableMapOf<String, Double>()
+    private val guidance = StalledGuidance()
 
     /**
      * [sceneRevision] changes on restart/return-to-checkpoint, not on ordinary movement.
@@ -32,18 +35,27 @@ class VrWorldEffects {
         active: Boolean,
         visible: Boolean,
         sceneRevision: Long = 0L,
+        swipeOrigin: Vec3? = null,
+        swipeDirection: Vec3? = null,
+        showGuidance: Boolean = active,
+        viewForward: Vec3 = Vec3(0.0, 0.0, -1.0),
     ): FloatArray {
         val key = game.level.id to sceneRevision
         val checkpoints = game.completedCheckpointIds
         if (sceneKey != key) {
-            reset()
+            // Repeated failures at the same gate still count as time spent stuck.
+            if (sceneKey?.first != key.first || previousDeaths == game.deathCount) guidance.reset()
+            time = 0.0
+            appearedAt.clear()
+            confirmedAt.clear()
             sceneKey = key
             previousCompleted = game.completed
             previousCheckpoints = checkpoints
         }
-        if (active && visible && deltaSeconds.isFinite() && deltaSeconds > 0.0) {
-            time += deltaSeconds.coerceAtMost(.1)
-        }
+        previousDeaths = game.deathCount
+        val step = if (active && visible && deltaSeconds.isFinite()) deltaSeconds.coerceIn(0.0, .1) else 0.0
+        time += step
+        val cue = guidance.update(game, step, active && visible && showGuidance)
 
         val checkpointByVolume = game.level.expedition?.checkpoints.orEmpty().associateBy { it.volume.id }
         val firstPending = game.level.expedition?.checkpoints?.firstOrNull { it.id !in checkpoints }?.id
@@ -67,9 +79,12 @@ class VrWorldEffects {
         previousCompleted = game.completed
         previousCheckpoints = checkpoints
         confirmedAt.entries.removeAll { time - it.value >= CONFIRM_SECONDS }
-        if (!visible || sections.isEmpty()) return EMPTY
+        val showSwipe = active && swipeOrigin != null && swipeDirection != null
+        if (!visible || (sections.isEmpty() && cue == null && !showSwipe)) return EMPTY
 
-        val mesh = EffectMesh(sections.size)
+        val mesh = EffectMesh(sections.size + (if (cue != null) 1 else 0) + (if (showSwipe) 1 else 0))
+        if (showSwipe) swipeGuide(mesh, checkNotNull(swipeOrigin), checkNotNull(swipeDirection), game.trackedHead)
+        if (cue != null) guidanceStrokes(mesh, game, cue, viewForward)
         sections.forEach { section ->
             val id = section.source.id
             val checkpoint = checkpointByVolume[id]
@@ -103,11 +118,41 @@ class VrWorldEffects {
 
     fun reset() {
         sceneKey = null
-        time = 0.0
-        previousCompleted = false
-        previousCheckpoints = emptySet()
         appearedAt.clear()
         confirmedAt.clear()
+        guidance.reset()
+    }
+
+    private fun guidanceStrokes(mesh: EffectMesh, game: FourthwardGame, cue: GuidanceCue, viewForward: Vec3) {
+        val floor = game.frame.local(game.playerFootWorld()) + Vec3(0.0, .045, 0.0)
+        val tint = when (cue) {
+            is GuidanceCue.Turn -> Color.fromArgb(0xffffc66d.toInt())
+            is GuidanceCue.Walk -> Color.fromArgb(game.level.expedition?.checkpoints
+                ?.firstOrNull { it.id !in game.completedCheckpointIds }?.colorArgb ?: game.level.goalColorArgb)
+        }
+        val forward = viewForward.copy(y = 0.0).let {
+            if (it.lengthSquared() > .0001) it * (1 / it.length()) else Vec3(0.0, 0.0, -1.0)
+        }
+        val right = Vec3(-forward.z, 0.0, forward.x)
+        // Travel of the highlight along these short inlaid strokes conveys direction
+        // without a floating arrow or a HUD message. Fade in over two seconds.
+        for (i in 0 until 5) {
+            val t = (i + .5) / 5.0
+            val strength = (.065 + .11 * (.5 + .5 * cos(2 * PI * (time * .55 - t)))) * guidance.reveal
+            fun point(u: Double): Vec3 = when (cue) {
+                is GuidanceCue.Walk -> floor + cue.delta * u
+                is GuidanceCue.Turn -> {
+                    val angle = (u - .5) * 1.35 * cue.direction
+                    floor + right * (.86 * sin(angle)) + forward * (.86 * cos(angle))
+                }
+            }
+            val from = point(t - .025)
+            val to = point(t + .025)
+            // Floor cues lie flush with the ground. A descent cue can run vertically.
+            val normal = if (cue is GuidanceCue.Walk && abs(cue.delta.y) > .01) game.trackedHead - from
+                else Vec3(0.0, 1.0, 0.0)
+            mesh.stroke(from, to, normal, .006, tint, strength)
+        }
     }
 
     private fun landmark(
@@ -197,6 +242,15 @@ class VrWorldEffects {
         }
     }
 
+    private fun swipeGuide(mesh: EffectMesh, origin: Vec3, direction: Vec3, head: Vec3) {
+        for (i in -6..6) {
+            val center = origin + direction * (.048 * i)
+            val halfDash = direction * .012
+            val opacity = .065 + .19 * ease(1.0 - abs(i) / 6.0)
+            mesh.stroke(center - halfDash, center + halfDash, head - center, .0016, GUIDE, opacity)
+        }
+    }
+
     private fun square(center: Vec3, radius: Double) = listOf(
         center + Vec3(-radius, 0.0, -radius), center + Vec3(radius, 0.0, -radius),
         center + Vec3(radius, 0.0, radius), center + Vec3(-radius, 0.0, radius),
@@ -244,6 +298,16 @@ class VrWorldEffects {
             line(from, to, width, color, opacity)
         }
 
+        /** One translucent quad per dash. Overlapping crossed sheets would double its opacity. */
+        fun stroke(from: Vec3, to: Vec3, normal: Vec3, width: Double, color: Color, opacity: Double) {
+            if (opacity <= .001) return
+            val side = (to - from).cross(normal)
+            if (side.lengthSquared() < 1e-18) return
+            val halfWidth = side * (width * .5 / side.length())
+            triangle(from - halfWidth, from + halfWidth, to + halfWidth, color, opacity)
+            triangle(from - halfWidth, to + halfWidth, to - halfWidth, color, opacity)
+        }
+
         private fun triangle(a: Vec3, b: Vec3, c: Vec3, color: Color, opacity: Double) {
             if (cursor + 21 > vertices.size) return
             for (point in listOf(a, b, c)) {
@@ -268,5 +332,6 @@ class VrWorldEffects {
         private val EMPTY = floatArrayOf()
         private val SIGNAL = Color.fromArgb(0xfffffa00.toInt())
         private val SUCCESS = Color.fromArgb(0xff9ae3b1.toInt())
+        private val GUIDE = Color.fromArgb(0xffa4e7ef.toInt())
     }
 }

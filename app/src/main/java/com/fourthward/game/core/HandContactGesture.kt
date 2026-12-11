@@ -23,7 +23,7 @@ internal class HandContactGesture {
         separatingSeconds = 0.0
     }
 
-    fun update(hand: HandLandmarks?, dt: Double): HandContact? {
+    fun update(hand: HandLandmarks?, dt: Double, allowPartial: Boolean = false): HandContact? {
         if (hand == null || !dt.isFinite() || dt <= 0.0 || dt > PalmPoke.MAX_SAMPLE_GAP_SECONDS ||
             hand.sampleAgeSeconds !in 0.0..PalmPoke.MAX_SAMPLE_GAP_SECONDS) return invalidSample()
         val fingers = listOf(hand.index, hand.middle, hand.ring, hand.little)
@@ -31,13 +31,20 @@ internal class HandContactGesture {
         val length = along.length()
         val width = (hand.index.base - hand.little.base).length()
         val last = previous
-        if (!length.isFinite() || length <= 1e-6 || !width.isFinite() || width <= 1e-6 ||
-            !hand.palm.lengthSquared().isFinite() || !hand.thumb.tip.lengthSquared().isFinite() ||
-            (last != null && (hand.palm - last.palm).lengthSquared() > .15 * .15)) return invalidSample()
-        val longitudinal = along * (1.0 / length)
-        val scale = (length + width) * .5
+        val palmWidth = width.takeIf { it.isFinite() && it > 1e-6 }
+        val fullPalm = length.isFinite() && length > 1e-6 && palmWidth != null
+        val indexChord = hand.index.tip - hand.index.base
+        val indexLength = indexChord.length()
+        val anchor = if (allowPartial) hand.index.base else hand.palm
+        val lastAnchor = last?.let { if (allowPartial) it.index.base else it.palm }
+        if ((!fullPalm && !allowPartial) || !anchor.lengthSquared().isFinite() || !indexLength.isFinite() ||
+            !hand.thumb.tip.lengthSquared().isFinite() ||
+            (lastAnchor != null && (anchor - lastAnchor).lengthSquared() > .15 * .15)) return invalidSample()
+        val scale = if (fullPalm) (length + width) * .5 else .07
+        val longitudinal = if (fullPalm) along * (1.0 / length) else Vec3.ZERO
         val straightness = fingers.map(::straightness)
-        val indexStraightness = straightness.first() ?: return invalidSample()
+        val indexStraightness = straightness.first() ?: if (allowPartial && indexLength > .02 &&
+            !hand.index.knuckle.lengthSquared().isFinite()) 1.0 else return invalidSample()
         val curls = fingers.mapIndexed { index, finger ->
             val measured = straightness[index] ?: return@mapIndexed false
             val chord = finger.tip - finger.base
@@ -46,19 +53,19 @@ internal class HandContactGesture {
                 measured <= (if (gripping) .86 else .76)
         }
         val pinchDistance = (hand.thumb.tip - hand.index.tip).length()
-        val releaseDistance = (width * .76).coerceIn(.039, .051)
+        val releaseDistance = ((palmWidth ?: .06) * .76).coerceIn(.039, .051)
         // Pads can meet before the tracked tips coincide. A small separation spike during a drag
         // must persist across samples, while opening the fingers clearly releases immediately.
-        val enterDistance = (width * .52).coerceIn(.026, .036)
+        val enterDistance = ((palmWidth ?: .06) * .52).coerceIn(.026, .036)
         separatingSeconds = if (pinching && pinchDistance > releaseDistance) separatingSeconds + dt else 0.0
         val withinPinch = if (pinching) pinchDistance <= releaseDistance ||
             (pinchDistance <= releaseDistance + .009 && separatingSeconds < .055) else pinchDistance <= enterDistance
         // While the thumb approaches the index, relaxed resting fingers must not start a grip.
-        val nextGrip = straightness.all { it != null } && (if (pinchDistance <= releaseDistance) curls.all { it }
+        val nextGrip = fullPalm && straightness.all { it != null } && (if (pinchDistance <= releaseDistance) curls.all { it }
             else curls.first() && curls.count { it } >= 3)
         val nextPinch = !nextGrip && withinPinch
-        val indexExtended = (hand.index.tip - hand.index.base).dot(longitudinal) >= scale * .25 &&
-            indexStraightness >= .74
+        val indexReach = if (fullPalm) indexChord.dot(longitudinal) else indexLength
+        val indexExtended = indexReach >= scale * .25 && indexStraightness >= .74
         val gripStarted = last != null && !gripping && nextGrip
         val pinchStarted = last != null && !gripping && !pinching && nextPinch
         val contact = HandContact(hand, nextGrip, gripStarted, nextPinch, pinchStarted, indexExtended)

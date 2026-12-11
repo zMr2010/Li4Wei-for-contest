@@ -68,6 +68,9 @@ class HandPanelGesture(private val config: HandPanelGestureConfig = HandPanelGes
     private var visible = false
     private var showElapsed = 0.0
     private var hideElapsed = 0.0
+    val showProgress: Double get() = if (config.showSeconds > 0.0) {
+        (showElapsed / config.showSeconds).coerceIn(0.0, 1.0)
+    } else if (visible) 1.0 else 0.0
 
     fun reset() {
         visible = false

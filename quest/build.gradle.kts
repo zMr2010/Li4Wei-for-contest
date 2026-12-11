@@ -14,8 +14,8 @@ android {
         applicationId = "com.fourthward.game.quest"
         minSdk = 32
         targetSdk = 34
-        versionCode = 3
-        versionName = "0.1.2"
+        versionCode = 5
+        versionName = "0.1.4"
 
         ndk { abiFilters.add("arm64-v8a") }
         externalNativeBuild {

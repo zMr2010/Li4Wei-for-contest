@@ -80,6 +80,7 @@ class FourthwardGame(
     private var physicalVerticalCorrection = 0.0
     private var hasTrackingSample = false
     private var observationEyeHeight = trackedHead.y
+    private var sectionCache: SectionCache? = null
 
     init {
         require(levels.isNotEmpty())
@@ -90,6 +91,7 @@ class FourthwardGame(
     fun playerWorld(localHead: Vec3 = trackedHead): Vec4 = frame.world(localHead)
     fun playerFootWorld(): Vec4 = if (locomotionLocked) level.start else frame.world(feet(trackedHead))
     fun sections(): List<BoxSection> = world.boxes.mapNotNull { SliceGeometry.sliceBox(it, frame) }
+    internal fun renderSections(): List<BoxSection> = sectionsFor(frame).all
     fun visibleSpheres(): List<SphereSection> = world.spheres
         .filter { (level.geometryTopic == null && level.motionTopic == null) || it.id != level.goal.id }
         .mapNotNull { SliceGeometry.sliceSphere(it, frame) }
@@ -136,7 +138,7 @@ class FourthwardGame(
         val small: Boolean
         val central: Boolean
         if (level.motionTopic == MotionTopic.MOVING_BOX) {
-            val section = sections().firstOrNull { it.source.id == "motion-box" }
+            val section = renderSections().firstOrNull { it.source.id == "motion-box" }
             small = section?.vertices?.size == 6
             central = section?.vertices?.size == 12
         } else {
@@ -176,7 +178,7 @@ class FourthwardGame(
                     halfExtents = box.halfExtents + Vec4(abs(delta.dot(box.basis[0])) / 2,
                         abs(delta.dot(box.basis[1])) / 2, abs(delta.dot(box.basis[2])) / 2,
                         abs(delta.dot(box.basis[3])) / 2))
-                SliceGeometry.sliceBox(swept, frame)?.let {
+                SliceGeometry.sliceCollisionBox(swept, frame)?.let {
                     occupied(it, feet(trackedHead), trackedHead)
                 } ?: false
             }
@@ -215,7 +217,8 @@ class FourthwardGame(
         var changed = false
         repeat(steps) {
             val candidate = frame.rotated(delta / steps, trackedHead)
-            val contacts = solidSections(candidate).filter { occupied(it, feet, trackedHead) }
+            val candidateSections = sectionsFor(candidate)
+            val contacts = candidateSections.solids.filter { occupied(it, feet, trackedHead) }
             if (candidate.world(feet).z < -1e-9 || candidate.world(trackedHead).z < playerHeadRadius ||
                 contacts.any { !it.isHazard() }) {
                 lastMotionBlocked = true
@@ -227,6 +230,7 @@ class FourthwardGame(
                 return true
             }
             frame = candidate
+            sectionCache = candidateSections
             changed = true
         }
         checkCompletion()
@@ -265,7 +269,7 @@ class FourthwardGame(
             val step = requestedStep.copy(y = max(requestedStep.y, minimumY.coerceAtMost(0.0)))
             if (step.y > requestedStep.y + 1e-12) lastMotionBlocked = true
             if (step.lengthSquared() <= 1e-24) break
-            val (hazards, walls) = solidSections(frame).partition { it.isHazard() }
+            val (hazards, walls) = sectionsFor(frame).collisionGroups
             if (sweepBlocked(walls, start, start + step) ||
                 headSweepBlocked(walls, trackedHead, trackedHead + step)) {
                 lastMotionBlocked = true; break
@@ -285,7 +289,7 @@ class FourthwardGame(
      * Native rendering still uses the real stereo eye poses: translating the scene cancels
      * blocked head translation without changing head rotation, eye separation, or hand poses.
      * Every raw delta is consumed, so retreating from contact works immediately. */
-    fun updateTrackedHead(localHead: Vec3): MotionResult {
+    fun updateTrackedHead(localHead: Vec3, allowedHorizontalMotion: Vec3? = null): MotionResult {
         require(localHead.finite())
         if (locomotionLocked) {
             val firstSample = !hasTrackingSample
@@ -315,8 +319,8 @@ class FourthwardGame(
         val changed = (localHead - trackedHead).lengthSquared() > 1e-16
         val start = feet(trackedHead)
         val delta = localHead - trackedHead
-        val horizontal = Vec3(delta.x, 0.0, delta.z)
-        val (hazards, walls) = solidSections(frame).partition { it.isHazard() }
+        val horizontal = allowedHorizontalMotion ?: Vec3(delta.x, 0.0, delta.z)
+        val (hazards, walls) = sectionsFor(frame).collisionGroups
         // Keep the existing horizontal response: contact with a wall must still allow a
         // clear crouch/stand movement instead of scaling away all raw vertical motion.
         val bodyFraction = safePhysicalFraction(horizontal) { fraction ->
@@ -339,8 +343,8 @@ class FourthwardGame(
                 SliceGeometry.intersectsSweptCapsule(it, start, endFeet, playerRadius, startHeight, bodyHeight(endHead))
             }) return die(localHead)
         physicalContact = bodyFraction < 1.0 || headFraction < 1.0
-        if (physicalContact) {
-            val rejected = delta - accepted
+        val rejected = delta - accepted
+        if (rejected.lengthSquared() > 1e-24) {
             frame = SliceFrame(frame.angleRadians, frame.origin - frame.right * rejected.x -
                 frame.up * rejected.y - frame.forward * rejected.z)
             physicalVerticalCorrection -= rejected.y
@@ -493,7 +497,34 @@ class FourthwardGame(
         return (safe - 0.001 / distance).coerceAtLeast(0.0)
     }
 
-    private fun solidSections(candidate: SliceFrame): List<BoxSection> = world.boxes.filter { it.solid }.mapNotNull { SliceGeometry.sliceBox(it, candidate) }
+    /** Keep the collision and render mesh for an unchanged frame and its exact box inputs. */
+    private class SectionCache(val frame: SliceFrame, boxes: List<Box4>, puzzle: MotionPuzzle?) {
+        private val boxes = boxes.toList()
+        private val solidByIndex by lazy(LazyThreadSafetyMode.NONE) {
+            this.boxes.map { box -> if (box.solid) SliceGeometry.sliceCollisionBox(box, frame) else null }
+        }
+        val solids by lazy(LazyThreadSafetyMode.NONE) { solidByIndex.filterNotNull() }
+        val collisionGroups by lazy(LazyThreadSafetyMode.NONE) {
+            solids.partition { MotionPuzzles.isHazard(puzzle, it.source) }
+        }
+        val all by lazy(LazyThreadSafetyMode.NONE) {
+            this.boxes.mapIndexedNotNull { index, box ->
+                if (box.solid) solidByIndex[index] else SliceGeometry.sliceBox(box, frame)
+            }
+        }
+
+        fun matches(candidate: SliceFrame, inputs: List<Box4>): Boolean =
+            frame === candidate && boxes.size == inputs.size && boxes.indices.all { boxes[it] === inputs[it] }
+    }
+
+    private fun sectionsFor(candidate: SliceFrame): SectionCache {
+        val boxes = world.boxes
+        sectionCache?.let { if (it.matches(candidate, boxes)) return it }
+        return SectionCache(candidate, boxes, level.motionPuzzle).also {
+            if (candidate === frame) sectionCache = it
+        }
+    }
+
     private fun BoxSection.isHazard(): Boolean = MotionPuzzles.isHazard(level.motionPuzzle, source)
     private fun sweepBlocked(sections: List<BoxSection>, start: Vec3, end: Vec3): Boolean = sections.any {
         SliceGeometry.intersectsSweptCapsule(it, start, end, playerRadius, bodyHeight(trackedHead))
@@ -511,7 +542,7 @@ class FourthwardGame(
     /** A simulator pose can start above a roof or below the visible Z=0 ground. Fit only its
      * effective eye height to safety; neither the actual pose nor the spawn feet move. */
     private fun fitInitialEyeHeight(): Boolean {
-        val sections = solidSections(frame)
+        val sections = sectionsFor(frame).solids
         val base = feet(trackedHead)
         val feetZ = frame.world(base).z
         if (feetZ < -1e-9) return false

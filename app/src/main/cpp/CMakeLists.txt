@@ -7,6 +7,9 @@ add_library(native_app_glue STATIC ${ANDROID_NDK}/sources/android/native_app_glu
 target_include_directories(native_app_glue PUBLIC ${ANDROID_NDK}/sources/android/native_app_glue)
 add_library(fourthward_xr SHARED openxr_main.cpp)
 target_compile_definitions(fourthward_xr PRIVATE XR_USE_PLATFORM_ANDROID XR_USE_GRAPHICS_API_OPENGL_ES)
-target_compile_options(fourthward_xr PRIVATE -Wall -Wextra -Wno-missing-field-initializers)
+target_compile_options(fourthward_xr PRIVATE
+    -Wall -Wextra -Wno-missing-field-initializers
+    # Keep debug symbols while running the native frame loop at normal optimization.
+    $<$<CONFIG:Debug>:-O2>)
 target_link_libraries(fourthward_xr PRIVATE OpenXR::openxr_loader native_app_glue android log EGL GLESv3 jnigraphics)
 target_link_options(fourthward_xr PRIVATE -Wl,-u,ANativeActivity_onCreate)

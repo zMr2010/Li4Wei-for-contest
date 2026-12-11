@@ -13,8 +13,8 @@ android {
         applicationId = "com.fourthward.game"
         minSdk = 35
         targetSdk = 35
-        versionCode = 3
-        versionName = "0.1.2"
+        versionCode = 5
+        versionName = "0.1.4"
 
         ndk { abiFilters.add("arm64-v8a") }
         externalNativeBuild {
@@ -23,6 +23,9 @@ android {
     }
 
     buildTypes {
+        debug {
+            versionNameSuffix = "-dev"
+        }
         release {
             isMinifyEnabled = false
             proguardFiles(

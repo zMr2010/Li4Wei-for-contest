@@ -15,7 +15,8 @@ class XrGameInput {
 public:
     static constexpr size_t jointPositionFloats = XR_HAND_JOINT_COUNT_EXT * 3;
     struct Sample {
-        std::array<float, 6> controls{};
+        // Input channels 0..5, bound haptic hands, last delivery result, and two aim rays.
+        std::array<float, 24> controls{};
         // Positions followed by the optional palm orientation, xyzw. All zero means unavailable.
         std::array<std::array<float, jointPositionFloats + 4>, 2> joints{};
         std::array<bool, 2> handValid{};
@@ -24,7 +25,7 @@ public:
     XrSession session = XR_NULL_HANDLE;
     XrActionSet actionSet = XR_NULL_HANDLE;
     XrAction aim = XR_NULL_HANDLE, stick = XR_NULL_HANDLE, trigger = XR_NULL_HANDLE;
-    XrAction select = XR_NULL_HANDLE;
+    XrAction haptic = XR_NULL_HANDLE, select = XR_NULL_HANDLE;
     XrAction grip = XR_NULL_HANDLE, activate = XR_NULL_HANDLE, menu = XR_NULL_HANDLE, stickClick = XR_NULL_HANDLE;
     std::array<XrPath, 2> handPaths{};
     std::array<XrSpace, 2> aimSpaces{};
@@ -35,6 +36,8 @@ public:
     bool handsSupported = false;
     bool handDataSourceSupported = false;
     std::array<bool, 2> suppressPointerClick{};
+    int hapticHands = 0, lastPulseResult = 0;
+    bool hapticBindingsDirty = true;
     uint64_t samples = 0;
 
     static void require(XrResult result, const char* operation) {
@@ -58,6 +61,7 @@ public:
         };
         for(int hand=0;hand<2;++hand){
             add(aim,hand,"/input/aim/pose");
+            add(haptic,hand,"/output/haptic");
             if(simple){add(select,hand,"/input/select/click");}
             else{
                 add(stick,hand,"/input/thumbstick");add(trigger,hand,"/input/trigger/value");
@@ -72,7 +76,8 @@ public:
         XrResult result=xrSuggestInteractionProfileBindings(instance,&info);
         __android_log_print(ANDROID_LOG_INFO,"FourthwardXR","Controller profile %s result=%d",profile,result);
     }
-    void initialize(XrInstance inInstance,XrSystemId system,XrSession inSession,bool enableHands, bool enableHandDataSource) {
+    void initialize(XrInstance inInstance,XrSystemId system,XrSession inSession,bool enableHands, bool enableHandDataSource,
+                    bool picoControllers, bool ultraControllers) {
         instance=inInstance;session=inSession;
         handDataSourceSupported = enableHandDataSource;
         handPaths={path("/user/hand/left"),path("/user/hand/right")};
@@ -83,15 +88,20 @@ public:
         stick=action("stick","Move and rotate",XR_ACTION_TYPE_VECTOR2F_INPUT);
         trigger=action("trigger","Select and activate",XR_ACTION_TYPE_FLOAT_INPUT);
         grip=action("grip","Reference and reset",XR_ACTION_TYPE_FLOAT_INPUT);
+        haptic=action("haptic","Pull feedback",XR_ACTION_TYPE_VIBRATION_OUTPUT);
         select=action("select","Select with pointer",XR_ACTION_TYPE_BOOLEAN_INPUT);
         activate=action("activate","Activate control",XR_ACTION_TYPE_BOOLEAN_INPUT);
         menu=action("menu","Toggle control panel",XR_ACTION_TYPE_BOOLEAN_INPUT);
         stickClick=action("stick_click","Restart and next level",XR_ACTION_TYPE_BOOLEAN_INPUT);
         suggest("/interaction_profiles/khr/simple_controller",true);
         suggest("/interaction_profiles/oculus/touch_controller",false);
-        suggest("/interaction_profiles/bytedance/pico4_controller",false);
-        suggest("/interaction_profiles/bytedance/pico_neo3_controller",false);
-        suggest("/interaction_profiles/bytedance/pico_ultra_controller_bd",false);
+        if (picoControllers) {
+            suggest("/interaction_profiles/bytedance/pico4_controller",false);
+            suggest("/interaction_profiles/bytedance/pico_neo3_controller",false);
+            // PICO SDKs published the Ultra profile under this name before ratification.
+            suggest("/interaction_profiles/bytedance/pico4s_controller",false);
+        }
+        if (ultraControllers) suggest("/interaction_profiles/bytedance/pico_ultra_controller_bd",false);
         XrSessionActionSetsAttachInfo attach{XR_TYPE_SESSION_ACTION_SETS_ATTACH_INFO};attach.countActionSets=1;attach.actionSets=&actionSet;
         require(xrAttachSessionActionSets(session,&attach),"xrAttachSessionActionSets");
         for(int hand=0;hand<2;++hand){
@@ -110,6 +120,60 @@ public:
         }
         __android_log_print(ANDROID_LOG_INFO,"FourthwardXR","EXT hand tracking supported=%d",handsSupported);
     }
+    void refreshHapticBindings() {
+        XrBoundSourcesForActionEnumerateInfo query{XR_TYPE_BOUND_SOURCES_FOR_ACTION_ENUMERATE_INFO};
+        query.action = haptic;
+        uint32_t count = 0;
+        int bound = 0;
+        XrResult result = xrEnumerateBoundSourcesForAction(session, &query, 0, &count, nullptr);
+        if (XR_SUCCEEDED(result) && count > 0) {
+            std::vector<XrPath> paths(count);
+            result = xrEnumerateBoundSourcesForAction(session, &query, count, &count, paths.data());
+            if (XR_SUCCEEDED(result)) {
+                for (uint32_t i = 0; i < count; ++i) {
+                    char name[XR_MAX_PATH_LENGTH]{};
+                    uint32_t length = 0;
+                    if (XR_FAILED(xrPathToString(instance, paths[i], sizeof(name), &length, name))) continue;
+                    // The runtime may return either a component path or a whole hand path.
+                    for (int hand = 0; hand < 2; ++hand) {
+                        const char* prefix = hand == 0 ? "/user/hand/left" : "/user/hand/right";
+                        const size_t n = std::strlen(prefix);
+                        if (std::strncmp(name, prefix, n) == 0 && (name[n] == '/' || name[n] == 0))
+                            bound |= 1 << hand;
+                    }
+                }
+            }
+        }
+        if (hapticBindingsDirty || bound != hapticHands) {
+            __android_log_print(ANDROID_LOG_INFO, "FourthwardXR", "Bound haptic outputs mask=%d result=%d", bound, result);
+            lastPulseResult = 0;
+        }
+        hapticHands = bound;
+        hapticBindingsDirty = false;
+    }
+
+    void pulse(int milliseconds) {
+        refreshHapticBindings();
+        XrHapticVibration vibration{XR_TYPE_HAPTIC_VIBRATION};
+        vibration.duration = static_cast<XrDuration>(milliseconds) * 1000000;
+        vibration.amplitude = milliseconds >= 65 ? .68f : .45f;
+        vibration.frequency = XR_FREQUENCY_UNSPECIFIED;
+        XrHapticActionInfo info{XR_TYPE_HAPTIC_ACTION_INFO};
+        info.action = haptic;
+        int accepted = 0;
+        for (int hand = 0; hand < 2; ++hand) {
+            if (!(hapticHands & (1 << hand))) continue;
+            info.subactionPath = handPaths[hand];
+            const XrResult result = xrApplyHapticFeedback(session, &info,
+                reinterpret_cast<const XrHapticBaseHeader*>(&vibration));
+            if (result == XR_SUCCESS) accepted |= 1 << hand;
+            else __android_log_print(ANDROID_LOG_WARN, "FourthwardXR", "Controller pulse hand=%d result=%d", hand, result);
+        }
+        lastPulseResult = accepted ? 1 : -1;
+        __android_log_print(ANDROID_LOG_INFO, "FourthwardXR", "Controller pulse duration=%d bound=%d accepted=%d",
+            milliseconds, hapticHands, accepted);
+    }
+
     bool boolean(XrAction which,int hand){
         XrActionStateGetInfo info{XR_TYPE_ACTION_STATE_GET_INFO};info.action=which;info.subactionPath=handPaths[hand];
         XrActionStateBoolean state{XR_TYPE_ACTION_STATE_BOOLEAN};
@@ -122,11 +186,14 @@ public:
     }
     Sample sample(XrSpace base,XrTime time,bool focused){
         Sample out; ++samples;
-        if(!focused)return out;
+        if(!focused){ hapticBindingsDirty=true; return out; }
         XrActiveActionSet active{actionSet,XR_NULL_PATH};XrActionsSyncInfo sync{XR_TYPE_ACTIONS_SYNC_INFO};sync.countActiveActionSets=1;sync.activeActionSets=&active;
         int mask = 0;
         std::array<bool, 2> selectPressed{}, triggerPressed{};
         if(XR_SUCCEEDED(xrSyncActions(session,&sync))){
+            if (hapticBindingsDirty || samples % 90 == 0) refreshHapticBindings();
+            out.controls[6] = static_cast<float>(hapticHands);
+            out.controls[7] = static_cast<float>(lastPulseResult);
             for(int hand=0;hand<2;++hand){
                 XrActionStateGetInfo info{XR_TYPE_ACTION_STATE_GET_INFO};info.action=aim;info.subactionPath=handPaths[hand];
                 XrActionStatePose pose{XR_TYPE_ACTION_STATE_POSE};XrSpaceLocation location{XR_TYPE_SPACE_LOCATION};
@@ -142,6 +209,20 @@ public:
                 if(boolean(activate,hand))mask|=2;
                 selectPressed[hand] = boolean(select,hand);
                 triggerPressed[hand] = scalar(trigger,hand) > .65f;
+                if (location.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT) {
+                    // Each ray is valid, XYZ origin, rotated local -Z, then held state.
+                    const size_t baseIndex = 8 + hand * 8;
+                    const auto& p = location.pose.position;
+                    const auto& q = location.pose.orientation;
+                    out.controls[baseIndex] = 1.f;
+                    out.controls[baseIndex + 1] = p.x;
+                    out.controls[baseIndex + 2] = p.y;
+                    out.controls[baseIndex + 3] = p.z;
+                    out.controls[baseIndex + 4] = -2.f * (q.x*q.z + q.w*q.y);
+                    out.controls[baseIndex + 5] = -2.f * (q.y*q.z - q.w*q.x);
+                    out.controls[baseIndex + 6] = 2.f * (q.x*q.x + q.y*q.y) - 1.f;
+                    out.controls[baseIndex + 7] = (selectPressed[hand] || triggerPressed[hand]) ? 1.f : 0.f;
+                }
                 if(scalar(grip,hand)>.65f)mask|=hand==0?8:4;
                 if(boolean(stickClick,hand))mask|=hand==0?16:32;
             }

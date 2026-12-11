@@ -238,7 +238,7 @@ object LessonSceneBuilder {
         }
         for (sphere in world.spheres) {
             val section = SliceGeometry.sliceSphere(sphere, frame) ?: continue
-            mesh.sphere(section.center, section.radius, EXHIBIT_TEAL)
+            mesh.sphere(section.center, section.radius)
         }
         return mesh.result()
     }
@@ -347,7 +347,7 @@ object LessonSceneBuilder {
         }
         for (sphere in world.spheres) {
             val section = SliceGeometry.sliceSphere(sphere, frame) ?: continue
-            mesh.sphere(section.center, section.radius, EXHIBIT_TEAL)
+            mesh.sphere(section.center, section.radius)
         }
         return mesh.result()
     }
@@ -383,7 +383,6 @@ object LessonSceneBuilder {
     private val SUCCESS = LessonColor(0xA9E688)
     private val PIVOT = LessonColor(0xAFA66C)
     private val EXHIBIT_PAPER = LessonColor(0xF2F2E8)
-    private val EXHIBIT_TEAL = LessonColor(0x77C7C6)
     private val EXHIBIT_TEAL_EDGE = LessonColor(0xA4ECE5)
     private val ANALOGY_VOLUME = LessonColor(0x748A91)
 }
@@ -431,13 +430,55 @@ internal class LessonColor(private val hex: Int, val factor: Double = 1.0) {
     fun shade(amount: Double) = LessonColor(color, amount.coerceIn(0.0, 1.0))
 }
 
+private val EXHIBIT_TEAL = LessonColor(0x77C7C6)
+
+/** Fixed topology and color for analytic spheres on the teaching stage. */
+private object LessonSphere {
+    const val LATITUDES = SceneMaterials.SPHERE_RINGS
+    const val LONGITUDES = SceneMaterials.SPHERE_SECTORS
+
+    // Share the seam and use exact pole coordinates.
+    val normals = Array((LATITUDES + 1) * LONGITUDES) { index ->
+        val row = index / LONGITUDES
+        val latitude = -PI / 2 + row * PI / LATITUDES
+        val longitude = (index % LONGITUDES) * 2 * PI / LONGITUDES
+        when (row) {
+            0 -> Vec3(0.0, -1.0, 0.0)
+            LATITUDES -> Vec3(0.0, 1.0, 0.0)
+            else -> Vec3(cos(latitude) * cos(longitude), sin(latitude), cos(latitude) * sin(longitude))
+        }
+    }
+    val colors = SceneMaterials.toLinear(floatArrayOf(EXHIBIT_TEAL.r, EXHIBIT_TEAL.g, EXHIBIT_TEAL.b, 1f)).let { base ->
+        Array(normals.size) { index -> SceneMaterials.toSrgb(SceneMaterials.sphereLinear(base, normals[index])) }
+    }
+    val indices = IntArray((LATITUDES - 1) * LONGITUDES * 6).also { indices ->
+        var cursor = 0
+        for (latitude in 0 until LATITUDES) for (longitude in 0 until LONGITUDES) {
+            val next = (longitude + 1) % LONGITUDES
+            val a = latitude * LONGITUDES + longitude
+            val b = latitude * LONGITUDES + next
+            val c = (latitude + 1) * LONGITUDES + next
+            val d = (latitude + 1) * LONGITUDES + longitude
+            if (latitude > 0) {
+                indices[cursor++] = a
+                indices[cursor++] = c
+                indices[cursor++] = b
+            }
+            if (latitude < LATITUDES - 1) {
+                indices[cursor++] = a
+                indices[cursor++] = d
+                indices[cursor++] = c
+            }
+        }
+    }
+}
+
 internal class LessonMesh(private val transform: (Vec3) -> Vec3) {
     private var values = FloatArray(8192)
     private var size = 0
-    private fun vertex(point: Vec3, color: LessonColor) = vertex(point, color.r, color.g, color.b)
-    private fun vertex(point: Vec3, r: Float, g: Float, b: Float) {
+    private fun vertex(point: Vec3, color: LessonColor) = packedVertex(transform(point), color.r, color.g, color.b)
+    private fun packedVertex(p: Vec3, r: Float, g: Float, b: Float) {
         if (size + 7 > values.size) values = values.copyOf(values.size * 2)
-        val p = transform(point)
         values[size++] = p.x.toFloat(); values[size++] = p.y.toFloat(); values[size++] = p.z.toFloat()
         values[size++] = r; values[size++] = g; values[size++] = b; values[size++] = 1f
     }
@@ -451,40 +492,12 @@ internal class LessonMesh(private val transform: (Vec3) -> Vec3) {
             for (corner in 0..2) vertex(source.positions[source.indices[i + corner]], tint)
         }
     }
-    fun sphere(center: Vec3, radius: Double, color: LessonColor) {
-        val latitudes = SceneMaterials.SPHERE_RINGS
-        val longitudes = SceneMaterials.SPHERE_SECTORS
-        val base = SceneMaterials.toLinear(floatArrayOf(color.r, color.g, color.b, 1f))
-        // Shared vertex normals keep adjacent triangles continuous, including the seam
-        // and poles. Every position remains on the exact analytic section sphere.
-        val normals = Array((latitudes + 1) * longitudes) { index ->
-            val row = index / longitudes
-            val latitude = -PI / 2 + row * PI / latitudes
-            val longitude = (index % longitudes) * 2 * PI / longitudes
-            when (row) {
-                0 -> Vec3(0.0, -1.0, 0.0)
-                latitudes -> Vec3(0.0, 1.0, 0.0)
-                else -> Vec3(cos(latitude) * cos(longitude), sin(latitude), cos(latitude) * sin(longitude))
-            }
-        }
-        val positions = normals.map { center + it * radius }
-        val colors = normals.map { SceneMaterials.toSrgb(SceneMaterials.sphereLinear(base, it)) }
-        fun emit(index: Int) {
-            val tint = colors[index]
-            vertex(positions[index], tint[0], tint[1], tint[2])
-        }
-        fun triangle(a: Int, b: Int, c: Int) { emit(a); emit(b); emit(c) }
-        for (latitude in 0 until latitudes) for (longitude in 0 until longitudes) {
-            val next = (longitude + 1) % longitudes
-            val a = latitude * longitudes + longitude
-            val b = latitude * longitudes + next
-            val c = (latitude + 1) * longitudes + next
-            val d = (latitude + 1) * longitudes + longitude
-            when (latitude) {
-                0 -> triangle(a, d, c)
-                latitudes - 1 -> triangle(a, c, b)
-                else -> { triangle(a, c, b); triangle(a, d, c) }
-            }
+    fun sphere(center: Vec3, radius: Double) {
+        val normals = LessonSphere.normals
+        val positions = Array(normals.size) { index -> transform(center + normals[index] * radius) }
+        for (index in LessonSphere.indices) {
+            val tint = LessonSphere.colors[index]
+            packedVertex(positions[index], tint[0], tint[1], tint[2])
         }
     }
 

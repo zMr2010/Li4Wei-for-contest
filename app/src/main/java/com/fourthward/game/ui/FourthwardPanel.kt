@@ -122,6 +122,13 @@ fun FourthwardPanel(state: PanelState, onAction: (PalmAction) -> Unit) {
                         PalmAction.PREVIOUS_GROUP -> "上一组"
                         PalmAction.NEXT_GROUP -> "下一组"
                         PalmAction.TOGGLE_THEME -> "切换外观"
+                        PalmAction.DRAW_AREA -> "绘制活动区"
+                        PalmAction.CONFIRM_AREA -> "确认活动区"
+                        PalmAction.HAND_SETTINGS -> "手势设置"
+                        PalmAction.SELECT_PINCH -> "射线捏合"
+                        PalmAction.SELECT_POKE -> "直接戳按"
+                        PalmAction.SELECT_DWELL -> "悬停选择"
+                        PalmAction.SELECT_CONTROLLER -> "使用手柄或键盘"
                     },
                     color = if (pressed) PalmStyle.Ink else PalmStyle.Ivory,
                     fontSize = 22.sp,

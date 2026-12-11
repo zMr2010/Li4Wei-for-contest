@@ -26,6 +26,31 @@ class VrWorldEffectsTest {
         assertTrue(fx.frame(game, .01, true, true).isEmpty())
     }
 
+    @Test fun swipeGuideHasSeparatedTranslucentDashesThatFadeAtBothEnds() {
+        val game = game(Sphere4("goal", Vec4(0.0, 2.0, 0.0, -2.0), .35))
+        val fx = VrWorldEffects()
+        val origin = Vec3(.3, 1.25, -.5)
+        val direction = Vec3(0.0, 0.0, 1.0)
+        val vertices = fx.frame(game, .01, true, true, swipeOrigin = origin, swipeDirection = direction)
+        assertTrue(vertices.isNotEmpty())
+        val positions = vertices.indices.step(7)
+        assertTrue(positions.all { kotlin.math.abs(vertices[it] - origin.x) < .001 })
+        assertTrue(positions.all { kotlin.math.abs(vertices[it + 1] - origin.y) < .001 })
+        assertTrue(positions.minOf { vertices[it + 2] } < origin.z - .29)
+        assertTrue(positions.maxOf { vertices[it + 2] } > origin.z + .29)
+        val dashes = positions.toList().chunked(6) // One quad per dash.
+        assertTrue(dashes.size >= 5 && dashes.all { it.size == 6 })
+        for ((first, next) in dashes.zipWithNext()) {
+            assertTrue(next.minOf { vertices[it + 2] } - first.maxOf { vertices[it + 2] } > .01f)
+        }
+        assertTrue(positions.all { vertices[it + 6] in .02f.. .26f })
+        val centerAlpha = vertices[dashes[dashes.size / 2].first() + 6]
+        assertTrue(vertices[dashes.first().first() + 6] < centerAlpha * .4f)
+        assertTrue(vertices[dashes.last().first() + 6] < centerAlpha * .4f)
+        assertTrue(fx.frame(game, .01, false, true, swipeOrigin = origin, swipeDirection = direction).isEmpty())
+        assertTrue(fx.frame(game, .01, true, true).isEmpty())
+    }
+
     @Test fun noDecorationsAreAddedToGeometryOrMotionObservationObjects() {
         for (level in TutorialLevels.all().filter { it.geometryTopic != null || it.motionTopic != null }) {
             val game = FourthwardGame(listOf(level))

@@ -34,7 +34,7 @@ class HandSwipeRotationTest {
         return hand.copy(index = curl(hand.index), middle = curl(hand.middle), ring = curl(hand.ring), little = curl(hand.little))
     }
     private fun activate(control: HandSwipeRotation, hand: HandLandmarks = backFacingHand(), head: Vec3 = camera, axis: Vec3 = right) {
-        repeat(2) { assertFalse(control.update(hand, head, axis, 0.05).active) }
+        repeat(2) { assertFalse(control.update(shift(hand, axis * -.03), head, axis, 0.05).active) }
         val activated = control.update(hand, head, axis, 0.05)
         assertTrue(activated.active)
         assertEquals(0.0, activated.deltaRadians, 0.0)
@@ -50,6 +50,28 @@ class HandSwipeRotationTest {
         assertTrue(state.active)
         assertEquals(0.0, state.deltaRadians, 0.0)
         assertEquals(0.0, control.update(finalPose, camera, right, 0.02).deltaRadians, 0.0)
+    }
+
+    @Test fun steadyHandWaitsForLateralTravelAndGuideStaysFixedUntilDropped() {
+        val control = HandSwipeRotation()
+        val hand = backFacingHand()
+        repeat(20) { assertFalse(control.update(hand, camera, right, .02).active) }
+        fun sample(x: Double, y: Double, z: Double) = control.update(shift(hand, Vec3(x, y, z)), camera, right, .02)
+        assertNull(sample(.008, .001, .001).guide)
+        val confirmed = sample(.035, .005, 0.0)
+        assertTrue(confirmed.active)
+        assertEquals(right, confirmed.guide?.direction)
+        assertEquals(hand.palm + Vec3(.035, .005, 0.0), confirmed.guide?.origin)
+        assertEquals(confirmed.guide, sample(.08, -.025, .015).guide)
+        val dropped = sample(.09, -.078, .022)
+        assertFalse(dropped.active)
+        assertNull(dropped.guide)
+        assertEquals(0.0, dropped.deltaRadians, 0.0)
+        repeat(10) { assertFalse(sample(.09 + it * .009, -.08 - it * .003, .022).active) }
+        // Lifting to the old working height allows a fresh swipe at the new position.
+        sample(.17, -.06, .022)
+        repeat(4) { sample(.17, .003, .022) }
+        assertTrue(sample(.20, .003, .022).active)
     }
 
     @Test fun palmFacingCameraAndClosedHandDoNotActivate() {
@@ -134,11 +156,21 @@ class HandSwipeRotationTest {
         val control = HandSwipeRotation()
         activate(control)
         repeat(10) { assertEquals(0.0, control.update(backFacingHand(), camera, right, 0.02).deltaRadians, 0.0) }
-        for (step in 1..8) {
-            val state = control.update(shift(backFacingHand(), Vec3(0.0, step * 0.01, step * 0.01)), camera, right, 0.02)
-            assertTrue(state.active)
+        for (step in 1..15) {
+            val state = control.update(shift(backFacingHand(), Vec3(0.0, -step * 0.01, step * 0.01)), camera, right, 0.02)
+            assertEquals(step <= 5, state.active)
             assertEquals(0.0, state.deltaRadians, 0.0)
         }
+    }
+
+    @Test fun turningWhileOnlyReadyUsesTheNewHorizontalDirection() {
+        val control = HandSwipeRotation()
+        val hand = backFacingHand()
+        repeat(5) { assertFalse(control.update(hand, camera, right, .05).active) }
+        val newRight = Vec3(0.0, 0.0, 1.0)
+        assertFalse(control.update(hand, camera, newRight, .02).active)
+        val activated = control.update(shift(hand, newRight * .04), camera, newRight, .02)
+        assertEquals(newRight, activated.guide?.direction)
     }
 
     @Test fun cameraYawDoesNotRotateTheLockedHorizontalInputAxis() {
@@ -163,7 +195,7 @@ class HandSwipeRotationTest {
         val common = HandSwipeRotation(HandSwipeRotationConfig(deadzoneMeters = 0.0))
         activate(common)
         for (step in 1..8) {
-            val offset = Vec3(step * 0.01, step * 0.005, -step * 0.01)
+            val offset = Vec3(step * 0.01, step * 0.003, -step * 0.005)
             val state = common.update(shift(hand, offset), camera + offset, right, 0.02)
             assertTrue(state.active)
             assertEquals(0.0, state.deltaRadians, 1e-12)

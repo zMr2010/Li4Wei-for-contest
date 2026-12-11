@@ -52,6 +52,37 @@ class LevelDependencyGraphTest {
         assertEquals(listOf(LevelMapEdge(9, 10)), graph.edges.filter { it.toIndex == 10 })
     }
 
+    @Test fun onlyOneDirectUnlockedSuccessorAdvancesWithoutChoosingARoute() {
+        val progress = LevelProgress.forLevels(levels)
+        assertNull(graph.singleUnlockedSuccessor(0, progress))
+        assertTrue(progress.recordCompletion(0))
+        assertEquals(1, graph.singleUnlockedSuccessor(0, progress))
+        assertTrue(progress.recordCompletion(1))
+        assertEquals(2, graph.singleUnlockedSuccessor(1, progress))
+        assertTrue(progress.recordCompletion(2))
+        assertNull(graph.singleUnlockedSuccessor(2, progress))
+        assertTrue(listOf(3, 6, 7, 8).all { successor ->
+            progress.isUnlocked(successor) && graph.windowForLevel(2).nodes.any { it.index == successor }
+        })
+
+        tutorials.drop(3).forEach { assertTrue(progress.recordCompletion(it)) }
+        assertEquals(9, graph.singleUnlockedSuccessor(5, progress))
+        assertNull(graph.singleUnlockedSuccessor(11, progress))
+        assertTrue(listOf(12, 13, 14).all { successor ->
+            progress.isUnlocked(successor) && graph.windowForLevel(11).nodes.any { it.index == successor }
+        })
+        assertTrue(progress.recordCompletion(12))
+        assertNull(graph.singleUnlockedSuccessor(12, progress))
+    }
+
+    @Test fun successorChoiceStillRespectsPrerequisiteHolesInOldSaves() {
+        val progress = LevelProgress.forLevels(levels, setOf(levels[0].id, levels[2].id))
+        assertNull(graph.singleUnlockedSuccessor(2, progress))
+        assertTrue(progress.recordCompletion(1))
+        assertNull(graph.singleUnlockedSuccessor(2, progress)) // Four unlocked choices after recovering the missing clear.
+        assertTrue(listOf(3, 6, 7, 8).all(progress::isUnlocked))
+    }
+
     @Test fun missingOldClearsCannotBypassTheTutorialPrefixThroughAReducedLine() {
         val oldIds = setOf(levels[8].id, levels[3].id)
         val progress = LevelProgress.forLevels(levels, oldIds)

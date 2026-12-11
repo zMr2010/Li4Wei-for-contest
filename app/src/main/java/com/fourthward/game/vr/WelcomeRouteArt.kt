@@ -57,13 +57,14 @@ internal object WelcomeRouteArt {
         c.drawRect(railX - 1f, end - map.visibleRows * pitch, railX + 3f, end, paint(colors.muted))
         val selected = state.hoveredAction?.let(state::levelItem)
         val hint = when {
+            state.hoveredAction == PalmAction.DRAW_AREA -> "重新绘制本次游戏的活动区。"
             selected != null && !selected.unlocked -> "${selected.code}  ${selected.lockedReason}"
             selected != null -> "${selected.code}  ${selected.title} · ${if (selected.completed) "可重玩" else "可进入"}"
             state.debugMode -> "↑ ↓ 浏览路线"
-            else -> "捏住路线，上下拖动"
+            else -> "捏住路线，上下移动手部浏览"
         }
         val footer = if (state.debugMode) "数字键选关   ·   Tab 切换   ·   Enter 确认"
-            else "指向停留 2 秒、捏合或戳按选关"
+            else state.interactionHint
         Ink.text(c, hint, 18f, height - 74f, Ink.paint(15f, colors.muted), width - 36f)
         Ink.text(c, footer, 18f, height - 4f, Ink.paint(14f, colors.muted), width - 36f)
     }
@@ -116,6 +117,8 @@ internal object WelcomeRouteArt {
         val label = when (action) {
             PalmAction.CONTEXT -> state.startLabel.orEmpty()
             PalmAction.BACK -> "返回"
+            PalmAction.DRAW_AREA -> return Ink.center(c, "绘制活动区", width * .5f, height * .5f,
+                Ink.paint(17f, fg, true), width - 6f)
             PalmAction.TOGGLE_THEME -> return Ink.themeSwitch(c, state.theme, fg, width, height)
             PalmAction.PREVIOUS_GROUP -> "前序"
             PalmAction.NEXT_GROUP -> "后续"

@@ -11,11 +11,11 @@ data class LessonBox(val id: String, val center: Vec3, val halfExtents: Vec3)
 data class LessonKeyframe(val character: Vec3, val angleRadians: Double = 0.0)
 
 enum class LessonGesture(val hint: String) {
-    WALK("面向目标，伸手抓握再回拉。拉得越远走得越远，回拉时转头可转向。"),
-    ROTATE_RIGHT("前伸右手并张掌，掌心向前。向右横移增大切片角度，对应 E。"),
-    ROTATE_LEFT("前伸右手并张掌，掌心向前。向左横移减小切片角度，对应 Q。"),
-    ROTATE("前伸右手并张掌，掌心向前。左移对应 Q，右移对应 E。"),
-    ROTATE_THEN_WALK("前伸右手张掌，掌心向前，横移转动切片。面向目标，抓握回拉前进。"),
+    WALK("前伸抓握，再连续回拉。蓝色边光表示正在前进，停手即停。"),
+    ROTATE_RIGHT("右手前伸，掌心向前。向右划出辅助线，沿线右移增大角度。"),
+    ROTATE_LEFT("右手前伸，掌心向前。向左划出辅助线，沿线左移减小角度。"),
+    ROTATE("右手前伸，掌心向前。横移后沿线旋转，放下手即可结束。"),
+    ROTATE_THEN_WALK("右手张掌向前，沿线横移旋转。面向目标，抓握后回拉前进。"),
     PANEL("任一手张开，掌心朝自己或朝上保持 3 秒开面板。把手伸到面板前，握拳关闭。"),
 }
 

@@ -220,6 +220,21 @@ class VrTrackingMathTest {
         }
     }
 
+    @Test fun explicitPointerOnlyNeedsTheIndexAxisAndTwoFingertips() {
+        val source = joints()
+        val sparse = FloatArray(source.size) { Float.NaN }
+        for (joint in listOf(5, 7, 10)) source.copyInto(sparse, joint * 3, joint * 3, joint * 3 + 3)
+        assertNull(VrTrackingMath.hand(sparse, false))
+        val hand = checkNotNull(VrTrackingMath.hand(sparse, false, allowPartial = true))
+        val detector = HandContactGesture()
+        val open = checkNotNull(detector.update(hand, .02, allowPartial = true))
+        assertTrue(open.indexExtended)
+        assertFalse(open.gripping)
+        val pinch = hand.copy(thumb = hand.thumb.copy(tip = hand.index.tip + Vec3(.02, 0.0, 0.0)))
+        assertTrue(checkNotNull(detector.update(pinch, .02, allowPartial = true)).pinchStarted)
+        assertFalse(HandPanelGesture().update(hand, Vec3(0.0, 0.0, .5), .02).validTracking)
+    }
+
     @Test fun absentOrInconsistentPalmRotationRetainsValidJointPositionsAndTheirFallbackNormal() {
         val positions = joints()
         val positional = VrTrackingMath.hand(positions, false)!!

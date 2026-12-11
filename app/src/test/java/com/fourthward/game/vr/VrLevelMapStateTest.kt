@@ -81,17 +81,27 @@ class VrLevelMapStateTest {
         val graph = LevelDependencyGraph(TutorialLevels.all())
         val maxButtons = (0..graph.maxFirstRow).maxOf { graph.window(it).layout.buttons.size }
         assertEquals(maxButtons, VrUiAtlas.buttons.size)
-        VrUiAtlas.all.forEach { region ->
+        assertAtlasGutters(VrUiAtlas.all, VrUiAtlas.width, VrUiAtlas.height)
+    }
+
+    @Test fun hudAtlasKeepsTheSourceTileResolutionAndGutter() {
+        assertEquals(VrAtlasRegion(656, 0, 300, 72), VrHudAtlas.angle)
+        assertEquals(VrAtlasRegion(0, 0, 640, 184), VrHudAtlas.tutorial)
+        assertAtlasGutters(VrHudAtlas.all, VrHudAtlas.width, VrHudAtlas.height)
+    }
+
+    private fun assertAtlasGutters(regions: List<VrAtlasRegion>, width: Int, height: Int) {
+        regions.forEach { region ->
             assertTrue(region.x >= 0 && region.y >= 0)
-            assertTrue(region.x + region.width <= 2048 && region.y + region.height <= 1024)
+            assertTrue(region.x + region.width <= width && region.y + region.height <= height)
             assertEquals(0, region.x % 8)
             assertEquals(0, region.y % 8)
         }
         // One texel at level 3 covers eight source texels. Bilinear filtering can
         // reach one mip texel beyond a tile's occupied cells in either direction.
         fun mipEnd(start: Int, size: Int) = (start + size + 7) / 8
-        VrUiAtlas.all.forEachIndexed { index, a ->
-            VrUiAtlas.all.drop(index + 1).forEach { b ->
+        regions.forEachIndexed { index, a ->
+            regions.drop(index + 1).forEach { b ->
                 val hasGutter = mipEnd(a.x, a.width) < b.x / 8 || mipEnd(b.x, b.width) < a.x / 8 ||
                     mipEnd(a.y, a.height) < b.y / 8 || mipEnd(b.y, b.height) < a.y / 8
                 assertTrue("Atlas tiles need a gutter at level 3: $a / $b", hasGutter)

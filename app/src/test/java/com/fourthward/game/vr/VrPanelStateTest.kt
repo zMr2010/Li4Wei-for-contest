@@ -1,10 +1,27 @@
 package com.fourthward.game.vr
 
 import com.fourthward.game.core.PalmAction
+import com.fourthward.game.core.PalmPanelLayout
 import org.junit.Assert.*
 import org.junit.Test
 
 class VrPanelStateTest {
+    @Test fun setupAndDrawingProvideDistinctTouchTargetsWithinTheAtlas() {
+        val setup = PalmPanelLayout.boundarySetup
+        assertEquals(listOf(PalmAction.DRAW_AREA), setup.buttons.map { it.action })
+        assertEquals(listOf(PalmAction.BACK), PalmPanelLayout.drawBoundary.buttons.map { it.action })
+        for (layout in listOf(setup, PalmPanelLayout.drawBoundary)) {
+            assertTrue(layout.buttons.size <= VrUiAtlas.buttons.size)
+            assertTrue(layout.widthDp <= VrUiAtlas.panel.width && layout.heightDp <= VrUiAtlas.panel.height)
+            for (a in layout.buttons) {
+                assertEquals(a.action, layout.hitTest((a.left + a.right) * .5, (a.top + a.bottom) * .5))
+                assertTrue(layout.buttons.filter { it != a }.none { b ->
+                    a.left <= b.right && a.right >= b.left && a.top <= b.bottom && a.bottom >= b.top
+                })
+            }
+        }
+    }
+
     @Test fun secondGroupRowsResolveToAbsoluteLevelsFourThroughSix() {
         val items = (3..5).map { VrLevelItem(it, "Level ${it + 1}", unlocked = it == 3, completed = false, current = false) }
         val panel = VrPanelState(levelItems = items, groupIndex = 1, groupCount = 2)

@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
+    <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="com.picovr.permission.HAND_TRACKING" />
     <uses-permission android:name="org.khronos.openxr.permission.OPENXR" />
     <uses-permission android:name="org.khronos.openxr.permission.OPENXR_SYSTEM" />
@@ -20,6 +21,11 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.FourthwardTheme"
         tools:targetApi="31">
+        <!-- The bundled Spatial UI library also serves legacy code. This launcher runs OpenXR. -->
+        <meta-data android:name="pico.spatial.isspatial" tools:node="remove" />
+        <meta-data android:name="pvr.app.type" android:value="vr" />
+        <meta-data android:name="controller" android:value="1" />
+        <meta-data android:name="handtracking" android:value="1" />
         <!-- This NativeActivity is exclusively OpenXR. The retained Spatial SDK lint rule
              expects Stage metadata, which would incorrectly opt this entry point into Spatial. -->
         <activity

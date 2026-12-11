@@ -99,6 +99,11 @@ class LevelDependencyGraph(
     /** Full gates, not the reduced set of visible lines. */
     fun prerequisiteIndices(index: Int): Set<Int> = requirements.getValue(index).toSet()
 
+    /** A single available successor can be entered without a route choice. */
+    fun singleUnlockedSuccessor(index: Int, progress: LevelProgress): Int? = edges.asSequence()
+        .filter { it.fromIndex == index && progress.isUnlocked(it.toIndex) }
+        .singleOrNull()?.toIndex
+
     fun windowForLevel(index: Int, primaryAction: PalmAction = PalmAction.BACK): LevelMapWindow =
         window(nodes.first { it.index == index }.row - 1, primaryAction)
 
@@ -122,6 +127,7 @@ class LevelDependencyGraph(
             NormalizedButtonRect(PalmAction.PREVIOUS_GROUP, .08, LevelMapWindow.CONTROLS_TOP, .33, LevelMapWindow.CONTROLS_BOTTOM),
             NormalizedButtonRect(primaryAction, .375, LevelMapWindow.CONTROLS_TOP, .625, LevelMapWindow.CONTROLS_BOTTOM),
             NormalizedButtonRect(PalmAction.NEXT_GROUP, .67, LevelMapWindow.CONTROLS_TOP, .92, LevelMapWindow.CONTROLS_BOTTOM),
+            NormalizedButtonRect(PalmAction.DRAW_AREA, .268, .010, .472, .074),
             NormalizedButtonRect(PalmAction.TOGGLE_THEME, .48, .010, .72, .074),
         )
         val widthMeters = if (primaryAction == PalmAction.CONTEXT) .44 else LevelMapWindow.WIDTH_METERS

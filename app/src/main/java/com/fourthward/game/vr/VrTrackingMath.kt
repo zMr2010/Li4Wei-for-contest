@@ -19,12 +19,16 @@ internal object VrTrackingMath {
     class LevelSpace internal constructor(private val origin: Vec3, private val right: Vec3, private val back: Vec3) {
         fun localVector(vector: Vec3) = Vec3(vector.dot(right), vector.y, vector.dot(back))
         fun localPosition(position: Vec3) = localVector(position - origin)
+        fun trackingPosition(local: Vec3) = origin + right * local.x + back * local.z + Vec3(0.0, local.y, 0.0)
+
+        fun reanchored(trackingPosition: Vec3, local: Vec3): LevelSpace =
+            LevelSpace(trackingPosition - right * local.x - back * local.z - Vec3(0.0, local.y, 0.0), right, back)
 
         val worldModel = floatArrayOf(
             right.x.toFloat(), 0f, right.z.toFloat(), 0f,
             0f, 1f, 0f, 0f,
             back.x.toFloat(), 0f, back.z.toFloat(), 0f,
-            origin.x.toFloat(), 0f, origin.z.toFloat(), 1f,
+            origin.x.toFloat(), origin.y.toFloat(), origin.z.toFloat(), 1f,
         )
     }
 
@@ -65,7 +69,7 @@ internal object VrTrackingMath {
     fun pullMovement(head: Pose, meters: Double): Vec3 = head.normal * -meters
 
     /** 26 XYZ positions in XR_HAND_JOINT_*_EXT order, optionally followed by palm joint orientation (xyzw). */
-    fun hand(sample: FloatArray?, isLeft: Boolean): HandLandmarks? {
+    fun hand(sample: FloatArray?, isLeft: Boolean, allowPartial: Boolean = false): HandLandmarks? {
         if (sample == null || sample.size < HAND_POSITION_FLOATS) return null
         fun point(index: Int): Vec3? {
             val x = sample[index * 3]
@@ -78,21 +82,23 @@ internal object VrTrackingMath {
         fun finger(base: Int, knuckle: Int, distal: Int, tip: Int) = FingerLandmarks(
             point(base) ?: missingJoint, point(knuckle) ?: missingJoint, point(tip) ?: missingJoint, point(distal))
 
-        val wrist = point(1) ?: return null
+        val wrist = point(1) ?: if (allowPartial) missingJoint else return null
+        val indexBase = point(7) ?: return null
         val middleMetacarpal = point(11)
-        val middleProximal = point(12) ?: return null
-        val trackedPalm = point(0) ?: return null
+        val middleProximal = point(12) ?: if (allowPartial) missingJoint else return null
+        val trackedPalm = point(0) ?: if (allowPartial) indexBase else return null
         // Quest Bridge 0.2.5 synthesizes PALM halfway from wrist to the *base* of the
         // middle metacarpal. OpenXR locates it halfway along that bone, toward its MCP.
-        val palm = if (middleMetacarpal != null && (trackedPalm - (wrist + middleMetacarpal) * .5).lengthSquared() <= .003 * .003)
+        val palm = if (middleMetacarpal != null && middleProximal.lengthSquared().isFinite() &&
+            (trackedPalm - (wrist + middleMetacarpal) * .5).lengthSquared() <= .003 * .003)
             (middleMetacarpal + middleProximal) * .5 else trackedPalm
         val hand = HandLandmarks(wrist, palm, finger(2, 3, 4, 5), finger(7, 8, 9, 10),
             finger(12, 13, 14, 15), finger(17, 18, 19, 20), finger(22, 23, 24, 25))
-        if (!hand.thumb.tip.lengthSquared().isFinite() || !hand.index.tip.lengthSquared().isFinite() ||
-            !hand.index.knuckle.lengthSquared().isFinite()) return null
+        if (!hand.thumb.tip.lengthSquared().isFinite() || !hand.index.tip.lengthSquared().isFinite()) return null
+        if (!allowPartial && !hand.index.knuckle.lengthSquared().isFinite()) return null
         if ((hand.middle.base - hand.wrist).lengthSquared() < 1e-12 ||
             (hand.index.base - hand.little.base).lengthSquared() < 1e-12) return null
-        val planeNormal = unit(hand.palmNormalFromJoints(isLeft)) ?: return null
+        val planeNormal = unit(hand.palmNormalFromJoints(isLeft)) ?: return hand.takeIf { allowPartial }
         val alongBone = middleMetacarpal?.let { unit(middleProximal - it) } ?: return hand.copy(palmNormal = planeNormal)
         val trackedNormal = trackedPalmNormal(sample, alongBone, planeNormal)
         return hand.copy(palmNormal = trackedNormal ?: planeNormal)
@@ -139,16 +145,19 @@ internal object VrTrackingMath {
             0.5 - relative.dot(panel.up) / heightMeters, relative.dot(panel.normal))
     }
 
-    fun pointAtPanel(index: FingerLandmarks, panel: Pose, width: Double, height: Double): PalmPointerPosition? {
-        // The MCP-to-tip axis is longer and less sensitive to small PIP joint errors.
-        val direction = unit(index.tip - index.base) ?: return null
+    fun pointAtPanel(index: FingerLandmarks, panel: Pose, width: Double, height: Double,
+                     maxDistance: Double = .55): PalmPointerPosition? {
+        val direction = indexRayDirection(index) ?: return null
         val alignment = direction.dot(panel.normal)
         if (alignment >= -.15) return null
         val distance = (panel.position - index.tip).dot(panel.normal) / alignment
-        if (distance !in 0.0.. .55) return null
+        if (distance !in 0.0..maxDistance) return null
         val hit = pointer(index.tip + direction * distance, panel, width, height)
         return if (PalmPanelLayout.inPanel(hit.x, hit.y)) hit.copy(depthMeters = PalmPoke.MAX_HOVER_DEPTH_METERS) else null
     }
+
+    // The MCP-to-tip axis is longer and less sensitive to small PIP joint errors.
+    fun indexRayDirection(index: FingerLandmarks): Vec3? = unit(index.tip - index.base)
 
     private fun unit(vector: Vec3): Vec3? {
         val length = vector.length()
