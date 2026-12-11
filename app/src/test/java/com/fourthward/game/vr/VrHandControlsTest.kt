@@ -144,7 +144,7 @@ class VrHandControlsTest {
         assertNull(toRight.panel)
     }
 
-    @Test fun eitherPalmFacingTheHeadOrUpOpensAfterThreeSecondsAndThePanelStaysPinned() {
+    @Test fun eitherPalmFacingTheHeadOrUpOpensAtOneAndAHalfSecondsAndThePanelStaysPinned() {
         for (left in listOf(false, true)) {
             for (upward in listOf(false, true)) {
                 val controls = VrHandControls()
@@ -155,17 +155,37 @@ class VrHandControlsTest {
                     fun tilt(v: Vec3) = Vec3(v.x, v.z, -v.y)
                     return if (upward) transform(hand, { at + tilt(it - at) }, ::tilt) else hand
                 }
-                fun sample(palm: HandLandmarks) = update(controls, left = palm.takeIf { left }, right = palm.takeUnless { left },
-                    panelHoldDeltaSeconds = .025)
+                fun sample(palm: HandLandmarks, elapsedSeconds: Double = .025) =
+                    update(controls, left = palm.takeIf { left }, right = palm.takeUnless { left },
+                        panelHoldDeltaSeconds = elapsedSeconds)
                 val wrongSide = orientedHand(palmForward = true)
-                repeat(125) { assertNull(sample(wrongSide).panel) }
+                repeat(90) {
+                    val wrong = sample(wrongSide)
+                    assertNull(wrong.panel)
+                    assertNull(wrong.leftPanelHold)
+                    assertNull(wrong.rightPanelHold)
+                }
                 val palm = orientedHand(palmForward = false)
-                // The simulated frame takes 50 ms, but real elapsed time advances by 25 ms.
-                repeat(120) { assertNull(sample(palm).panel) }
-                val frame = sample(palm)
-                assertTrue(frame.opened)
-                val panel = checkNotNull(frame.panel)
                 val palmNormal = checkNotNull(palm.palmNormal)
+                // The simulated frame takes 50 ms, but real elapsed time advances by 25 ms.
+                repeat(60) { i ->
+                    val waiting = sample(palm)
+                    assertNull(waiting.panel)
+                    val hold = checkNotNull(if (left) waiting.leftPanelHold else waiting.rightPanelHold)
+                    assertEquals(0.0, (hold.pose.position - palm.palm).cross(palmNormal).length(), 1e-9)
+                    assertEquals(0.0, (palmNormal - hold.pose.normal).length(), 1e-9)
+                    assertEquals(i * .025 / 1.5, hold.progress, 1e-9)
+                    assertNull(if (left) waiting.rightPanelHold else waiting.leftPanelHold)
+                }
+                val almost = sample(palm, .015)
+                assertNull(almost.panel)
+                val almostHold = checkNotNull(if (left) almost.leftPanelHold else almost.rightPanelHold)
+                assertEquals(1.49 / 1.5, almostHold.progress, 1e-9)
+                val frame = sample(palm, .01)
+                assertTrue(frame.opened)
+                assertNull(frame.leftPanelHold)
+                assertNull(frame.rightPanelHold)
+                val panel = checkNotNull(frame.panel)
                 val expected = at + palmNormal * (.04 / palmNormal.length())
                 assertEquals(0.0, (panel.pose.position - expected).length(), 1e-9)
 
@@ -190,7 +210,11 @@ class VrHandControlsTest {
             controls.lessonPanel(defaultDock), PalmPanelLayout.lessonMenu, emptySet(),
             interactionReady = true, allowMotion = false, panelHoldDeltaSeconds = .05)
         assertEquals(placed, sample(null).panel)
-        repeat(60) { assertEquals(placed, sample(movedHand).panel) }
+        repeat(30) { i ->
+            val waiting = sample(movedHand)
+            assertEquals(placed, waiting.panel)
+            assertEquals(i * .05 / 1.5, checkNotNull(waiting.rightPanelHold).progress, 1e-9)
+        }
         val recalled = sample(movedHand)
         assertTrue(recalled.opened)
         val expected = VrTrackingMath.panelPose(movedHand.palm + checkNotNull(movedHand.palmNormal) * .04, movedHead)
@@ -203,7 +227,7 @@ class VrHandControlsTest {
     @Test fun heldSummonSurvivesPageAndMenuResetsUntilReleaseButTrackingLossRearmsIt() {
         val controls = VrHandControls()
         val palm = openHand(reach, left = true)
-        val original = openAfterThreeSeconds { update(controls, left = palm) }.panel
+        val original = openAfterSummonHold { update(controls, left = palm) }.panel
         controls.resetForPage()
         repeat(80) {
             val frame = update(controls, left = palm)
@@ -214,19 +238,19 @@ class VrHandControlsTest {
         repeat(80) { assertNull(update(controls, left = palm).panel) }
         val away = openHand(reach, left = true, forwardPalm = true)
         assertNull(update(controls, left = away).panel)
-        openAfterThreeSeconds { update(controls, left = palm) }
+        openAfterSummonHold { update(controls, left = palm) }
         controls.resetForScene()
         controls.resetInput()
-        openAfterThreeSeconds { update(controls, left = palm) }
+        openAfterSummonHold { update(controls, left = palm) }
     }
 
     @Test fun switchingPagesOrScenesRestartsAPartialHoldAtZero() {
         for (changeScene in listOf(false, true)) {
             val controls = VrHandControls()
             val palm = openHand(reach, left = false)
-            repeat(40) { assertNull(update(controls, right = palm).panel) }
+            repeat(30) { assertNull(update(controls, right = palm).panel) }
             if (changeScene) controls.resetForScene() else controls.resetForPage()
-            openAfterThreeSeconds { update(controls, right = palm) }
+            openAfterSummonHold { update(controls, right = palm) }
         }
     }
 
@@ -234,7 +258,7 @@ class VrHandControlsTest {
         for (recallWithLeft in listOf(false, true)) {
             val controls = VrHandControls()
             val hand = openHand(reach, left = false)
-            val original = openAfterThreeSeconds { update(controls, right = hand) }.panel
+            val original = openAfterSummonHold { update(controls, right = hand) }.panel
             repeat(100) { i ->
                 val moved = shift(hand, Vec3(.002 * i, 0.0, 0.0))
                 val held = update(controls, right = moved)
@@ -247,7 +271,7 @@ class VrHandControlsTest {
             val palm = openHand(Vec3(.1, 1.4, .5), recallWithLeft, forwardPalm = true)
             fun sample(hand: HandLandmarks) = update(controls, view = turned,
                 left = hand.takeIf { recallWithLeft }, right = hand.takeUnless { recallWithLeft })
-            repeat(60) { assertEquals(original, sample(palm).panel) }
+            repeat(30) { assertEquals(original, sample(palm).panel) }
             val finalPalm = shift(palm, Vec3(.02, 0.0, 0.0))
             val recalled = sample(finalPalm)
             assertTrue(recalled.opened)
@@ -268,7 +292,7 @@ class VrHandControlsTest {
         fun sample(pointer: HandLandmarks) = controls.update(.05, head, pointer, summon, null, map, emptySet(),
             interactionReady = true, allowMotion = false, panelHoldDeltaSeconds = .05, allowMapDrag = true)
         assertEquals(PalmAction.LEVEL_1, sample(aim).hovered)
-        repeat(59) { assertEquals(PalmAction.LEVEL_1, sample(grippingCard).pressed) }
+        repeat(29) { assertEquals(PalmAction.LEVEL_1, sample(grippingCard).pressed) }
         val recalled = sample(aim)
         assertTrue(recalled.opened)
         assertNotEquals(dock, recalled.panel)
@@ -283,7 +307,7 @@ class VrHandControlsTest {
         val palm = openHand(reach, left = false)
         fun sample(hand: HandLandmarks) = controls.update(.05, head, null, hand, dock, layout, emptySet(),
             interactionReady = true, allowMotion = false, panelHoldDeltaSeconds = .05, allowPanelDismiss = false)
-        repeat(60) { assertEquals(dock, sample(palm).panel) }
+        repeat(30) { assertEquals(dock, sample(palm).panel) }
         val recalled = sample(palm)
         assertTrue(recalled.opened)
         assertNotEquals(dock.pose, recalled.panel?.pose)
@@ -292,14 +316,49 @@ class VrHandControlsTest {
         assertEquals(recalled.panel, close.panel)
     }
 
-    @Test fun interruptingThePoseRestartsTheThreeSecondHold() {
+    @Test fun interruptingThePoseRestartsTheSummonHold() {
         val palm = openHand(reach, left = false)
         for (interruption in listOf(null, fist(palm), openHand(reach, left = false, forwardPalm = true))) {
             val controls = VrHandControls()
-            repeat(40) { assertNull(update(controls, right = palm).panel) }
+            repeat(30) { assertNull(update(controls, right = palm).panel) }
             assertNull(update(controls, right = interruption).panel)
-            openAfterThreeSeconds { update(controls, right = palm) }
+            openAfterSummonHold { update(controls, right = palm) }
         }
+    }
+
+    @Test fun pendingSummonsTrackTheirOwnPalmAndDisappearWhenRecallIsUnavailable() {
+        val controls = VrHandControls()
+        val left = openHand(reach.copy(x = -.12), left = true)
+        val right = openHand(reach.copy(x = .12), left = false)
+        val dock = VrHandControls.Panel(checkNotNull(VrTrackingMath.startPanelPose(head)))
+        fun sample(leftPalm: HandLandmarks?, rightPalm: HandLandmarks?, recall: Boolean = true,
+                   ready: Boolean = true, elapsed: Double = .05) =
+            controls.update(.05, head, leftPalm, rightPalm, dock, layout, emptySet(),
+                interactionReady = ready, allowMotion = false, panelHoldDeltaSeconds = elapsed, allowPanelRecall = recall)
+
+        repeat(9) { sample(null, right) }
+        val waiting = sample(left, right, ready = false)
+        val leftHold = checkNotNull(waiting.leftPanelHold)
+        val rightHold = checkNotNull(waiting.rightPanelHold)
+        assertEquals(0.0, (leftHold.pose.position - left.palm).cross(leftHold.pose.normal).length(), 1e-9)
+        assertEquals(0.0, (rightHold.pose.position - right.palm).cross(rightHold.pose.normal).length(), 1e-9)
+        assertEquals(0.0, leftHold.progress, 1e-9)
+        assertEquals(.30, rightHold.progress, 1e-9)
+        val translation = Vec3(.02, .01, 0.0)
+        val moved = shift(right, translation)
+        val oneHand = sample(null, moved)
+        assertNull(oneHand.leftPanelHold)
+        val movedHold = checkNotNull(oneHand.rightPanelHold)
+        assertEquals(0.0, (movedHold.pose.position - rightHold.pose.position - translation).length(), 1e-9)
+        assertEquals(1.0 / 3.0, movedHold.progress, 1e-9)
+        val delayed = sample(null, moved, elapsed = .25)
+        assertEquals(0.0, checkNotNull(delayed.rightPanelHold).progress, 1e-9)
+        val disabled = sample(left, moved, recall = false)
+        assertNull(disabled.leftPanelHold)
+        assertNull(disabled.rightPanelHold)
+        val retry = sample(left, moved)
+        assertEquals(0.0, checkNotNull(retry.leftPanelHold).progress, 1e-9)
+        assertEquals(0.0, checkNotNull(retry.rightPanelHold).progress, 1e-9)
     }
 
     @Test fun closingSuppressesTheOtherHeldPalmAndRequiresAFreshFullHoldToReopenAtTheSameSpot() {
@@ -327,7 +386,7 @@ class VrHandControlsTest {
             assertTrue(closed.closed)
             assertNull(closed.panel)
             repeat(65) { assertNull(use(oriented(fist(palm))).panel) }
-            openAfterThreeSeconds { use(palm) }
+            openAfterSummonHold { use(palm) }
         }
     }
 
@@ -941,14 +1000,14 @@ class VrHandControlsTest {
         panelHoldDeltaSeconds: Double = .05,
     ) = controls.update(.05, view, left, right, null, layout, disabled, ready, allowMotion, panelHoldDeltaSeconds)
 
-    private fun openAfterThreeSeconds(sample: () -> VrHandControls.Frame): VrHandControls.Frame {
-        repeat(60) { assertNull(sample().panel) }
+    private fun openAfterSummonHold(sample: () -> VrHandControls.Frame): VrHandControls.Frame {
+        repeat(30) { assertNull(sample().panel) }
         return sample().also { assertTrue(it.opened) }
     }
 
     private fun openPanel(controls: VrHandControls, left: Boolean = false): VrHandControls.Panel {
         val palm = openHand(reach, left)
-        val opened = openAfterThreeSeconds {
+        val opened = openAfterSummonHold {
             if (left) update(controls, left = palm) else update(controls, right = palm)
         }
         val panel = checkNotNull(opened.panel)

@@ -8,7 +8,7 @@ import kotlin.math.abs
 /** Startup practice uses the same recognized events as gameplay. */
 internal class HandSetup {
     enum class Step(val title: String, val instructions: String, val mode: HandInteractionMode? = null) {
-        SUMMON("打开掌心面板", "张开任一只手，掌心朝自己或朝上，保持 3 秒。"),
+        SUMMON("打开掌心面板", "张开任一只手，掌心朝自己或朝上，保持 $PANEL_SUMMON_SECONDS 秒，等掌心的黄色进度环填满。"),
         PINCH("远处指向，再捏合", "用食指指向练习按钮，等光标落在上面，再捏合拇指和食指。捏住会锁定按钮，松开即确认。", HandInteractionMode.PINCH),
         POKE("直接戳按面板", "用灰色手模型的食指尖对准按钮，向前戳一下。按下后把手指收回，就能再戳。", HandInteractionMode.POKE),
         DWELL("指向并停留", "用食指指向同一个按钮，等光标下的进度走满约 1 秒。选好后移开，才能重新停留。", HandInteractionMode.DWELL),

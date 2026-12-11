@@ -26,6 +26,10 @@ internal enum class HandInteractionMode { PINCH, POKE, DWELL }
 
 data class VrPinchGuide(val origin: Vec3, val end: Vec3, val target: PalmAction? = null)
 
+data class VrPanelHold(val pose: VrPose, val progress: Double)
+
+internal const val PANEL_SUMMON_SECONDS = 1.5
+
 private const val RAY_REACH_METERS = 1.5
 
 /** Arbitrates tracked hands in stage space. The game applies the returned motion and UI actions. */
@@ -51,7 +55,8 @@ internal class VrHandControls {
         val pullPhase: PullPhase = PullPhase.IDLE,
         val aimOrigin: Vec3? = null,
         val pinchGuide: VrPinchGuide? = null,
-        val panelHoldProgress: Double = 0.0,
+        val leftPanelHold: VrPanelHold? = null,
+        val rightPanelHold: VrPanelHold? = null,
     ) {
         val pulling get() = pullPhase == PullPhase.PULLING
         val clickedByPoke get() = action != null && !clickedByPinch && !clickedByDwell
@@ -166,6 +171,8 @@ internal class VrHandControls {
         }
         val leftPlacement = if (recallEnabled) leftOpener.update(leftContact?.hand, head, panelHoldDeltaSeconds) else null
         val rightPlacement = if (recallEnabled) rightOpener.update(rightContact?.hand, head, panelHoldDeltaSeconds) else null
+        val leftHold = leftOpener.panelHold
+        val rightHold = rightOpener.panelHold
         val placement = rightPlacement ?: leftPlacement
         if (placement != null) {
             lastPlacement = placement
@@ -178,7 +185,8 @@ internal class VrHandControls {
             val continuingDrag = allowMapDrag && (leftPointer.dragging || rightPointer.dragging)
             if (placement != null || (!interactionReady && !continuingDrag)) {
                 resetPanelInput()
-                return Frame(panel = panel, opened = placement != null, pinchGuide = freeGuide())
+                return Frame(panel = panel, opened = placement != null, pinchGuide = freeGuide(),
+                    leftPanelHold = leftHold, rightPanelHold = rightHold)
             }
             // A captured pinch owns its release, even if the other hand pokes a button meanwhile.
             val wasLeft = leftPointer.captured
@@ -198,7 +206,7 @@ internal class VrHandControls {
             val other = if (useRight) leftPointer else rightPointer
             pointerOwner = if (useRight) Side.RIGHT else Side.LEFT
             val chosen = if (useRight) rightInput else leftInput
-            val result = when (interactionMode) {
+            val input = when (interactionMode) {
                 null -> owner.finishDwell(chosen, panelHoldDeltaSeconds, if (mixedRayPinch) 1.0 else 2.0)
                 HandInteractionMode.DWELL -> owner.finishDwell(chosen, panelHoldDeltaSeconds, 1.0)
                 HandInteractionMode.PINCH -> chosen.copy(
@@ -206,6 +214,8 @@ internal class VrHandControls {
                 )
                 HandInteractionMode.POKE -> chosen
             }
+            val result = if (leftHold == null && rightHold == null) input
+                else input.copy(leftPanelHold = leftHold, rightPanelHold = rightHold)
             if (owner.captured || result.action != null) other.interruptPage() else other.cancelDwell()
             if (!showPinchGuide) return result
             val primaryHand = if (useRight) rightContact else leftContact
@@ -231,7 +241,7 @@ internal class VrHandControls {
         val rightward = VrTrackingMath.horizontalRight(head)
         if (!allowMotion || rightward == null) {
             resetMotion()
-            return Frame(pinchGuide = freeGuide(), panelHoldProgress = maxOf(leftOpener.progress, rightOpener.progress))
+            return Frame(pinchGuide = freeGuide(), leftPanelHold = leftHold, rightPanelHold = rightHold)
         }
         val forward = Vec3(rightward.z, 0.0, -rightward.x)
         fun reached(contact: HandContact) = (contact.hand.palm - head.position).dot(forward) >= FORWARD_REACH_METERS
@@ -257,7 +267,8 @@ internal class VrHandControls {
         val hand = rightContact?.takeIf { pullingHand == null && (swiping || reached(it)) }?.hand
         val rotation = swipe.update(hand, head.position, rightward, dt)
         swiping = rotation.active
-        return Frame(rotation = rotation, pullPhase = pull.phase, forwardMeters = distance, pinchGuide = freeGuide())
+        return Frame(rotation = rotation, pullPhase = pull.phase, forwardMeters = distance, pinchGuide = freeGuide(),
+            leftPanelHold = leftHold, rightPanelHold = rightHold)
     }
 
     private fun freePinchGuide(contact: HandContact?): VrPinchGuide? {
@@ -295,15 +306,17 @@ internal class VrHandControls {
 
 private class PanelOpener {
     private val gesture = HandPanelGesture(HandPanelGestureConfig(
-        showSeconds = 3.0, facingSurface = HandSurface.PALM, allowFacingUp = true,
+        showSeconds = PANEL_SUMMON_SECONDS, facingSurface = HandSurface.PALM, allowFacingUp = true,
     ))
     private enum class Hold { IDLE, TIMING, PLACED }
     private var hold = Hold.IDLE
-    val progress: Double get() = if (hold == Hold.TIMING) gesture.showProgress else 0.0
+    var panelHold: VrPanelHold? = null
+        private set
 
     fun reset() {
         gesture.reset()
         hold = Hold.IDLE
+        panelHold = null
     }
 
     fun cancelPendingHold() {
@@ -318,16 +331,22 @@ private class PanelOpener {
 
     fun update(hand: HandLandmarks?, head: VrTrackingMath.Pose, elapsedSeconds: Double): VrHandControls.Panel? {
         val open = gesture.update(hand, head.position, if (hold == Hold.IDLE) 0.0 else elapsedSeconds)
-        if (!open.isPanelPose || hand == null) {
+        val normal = open.palmNormal
+        if (!open.isPanelPose || hand == null || normal == null) {
             reset()
             return null
         }
         if (hold == Hold.PLACED) return null
         hold = Hold.TIMING
-        if (!open.visible) return null
-        val normal = open.palmNormal ?: return null
-        val pose = VrTrackingMath.panelPose(hand.palm + normal * .04, head) ?: return null
+        val pose = if (open.visible) VrTrackingMath.panelPose(hand.palm + normal * .04, head) else null
+        if (pose == null) {
+            panelHold = VrTrackingMath.palmProgressPose(hand, normal)?.let {
+                VrPanelHold(it, gesture.showProgress)
+            }
+            return null
+        }
         hold = Hold.PLACED
+        panelHold = null
         return VrHandControls.Panel(pose)
     }
 }

@@ -187,6 +187,46 @@ class VrTrackingMathTest {
         assertNull(VrTrackingMath.hand(invalid, false))
     }
 
+    @Test fun progressRingFollowsBothPalmsThroughVerticalHorizontalAndTiltedPoses() {
+        for (left in listOf(false, true)) for (tilt in listOf(0.0, PI / 2, PI / 5)) {
+            fun rotate(v: Vec3) = Vec3(v.x, v.y * cos(tilt) - v.z * sin(tilt),
+                v.y * sin(tilt) + v.z * cos(tilt))
+            val sample = joints(mirror = left)
+            val origin = Vec3(.16, 1.4, -.32)
+            for (i in sample.indices step 3) {
+                val point = rotate(Vec3(sample[i].toDouble(), sample[i + 1].toDouble(),
+                    sample[i + 2].toDouble())) + origin
+                sample[i] = point.x.toFloat()
+                sample[i + 1] = point.y.toFloat()
+                sample[i + 2] = point.z.toFloat()
+            }
+            val hand = checkNotNull(VrTrackingMath.hand(sample, left))
+            // An OpenXR palm orientation can be tilted relative to the mesh landmarks.
+            val ring = checkNotNull(VrTrackingMath.palmProgressPose(hand,
+                rotate(Vec3(.5, 0.0, -.8660254))))
+            assertVector(rotate(Vec3(0.0, 0.0, -1.0)), ring.normal, 5e-6)
+            val fingers = hand.middle.base - hand.wrist
+            assertVector(fingers * (1.0 / fingers.length()), ring.up)
+            assertVector(ring.normal, ring.right.cross(ring.up))
+            assertEquals(0.0, (ring.position - hand.palm).dot(ring.up), 1e-9)
+            assertEquals(0.0, (ring.position - hand.palm).dot(ring.right), 1e-9)
+        }
+    }
+
+    @Test fun progressRingClearsTheRenderedPalmEvenWhenTheKnucklesLift() {
+        val hand = checkNotNull(VrTrackingMath.hand(joints(), false))
+        val normal = Vec3(0.0, 0.0, -1.0)
+        val knuckleLift = .014
+        val raised = hand.copy(
+            index = hand.index.copy(base = hand.index.base + normal * knuckleLift),
+            little = hand.little.copy(base = hand.little.base + normal * knuckleLift),
+        )
+        val ring = checkNotNull(VrTrackingMath.palmProgressPose(raised, normal))
+        val width = kotlin.math.abs((raised.index.base - raised.little.base).dot(ring.right))
+        val highestSkin = .61 * knuckleLift + .017 * (width / .064)
+        assertEquals(highestSkin + .002, (ring.position - hand.wrist).dot(ring.normal), 1e-9)
+    }
+
     @Test fun missingDistalOrMetacarpalPositionsStillProvideALiveFingerButMissingTipsCancelInput() {
         val sample = joints()
         for (joint in listOf(4, 6, 9, 11, 14, 16, 19, 21, 24)) sample.fill(Float.NaN, joint * 3, joint * 3 + 3)

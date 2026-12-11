@@ -180,36 +180,72 @@ uniform mat4 uViewProjection;
 const vec2 corners[6] = vec2[6](
     vec2(0,0), vec2(0,1), vec2(1,1), vec2(0,0), vec2(1,1), vec2(1,0));
 out vec2 vUv;
+out vec2 vQuadPoint;
 flat out float vOpacity;
+flat out float vRingProgress;
 flat out lowp int vHud;
 void main() {
     vec2 corner = corners[gl_VertexID];
-    gl_Position = uViewProjection * (aModel * vec4(corner.x - .5, .5 - corner.y, 0, 1));
+    vQuadPoint = vec2(corner.x - .5, .5 - corner.y);
+    gl_Position = uViewProjection * (aModel * vec4(vQuadPoint, 0, 1));
     vUv = vec2(abs(corner.x == 0.0 ? aUvRect.x : aUvRect.z),
                corner.y == 0.0 ? aUvRect.y : aUvRect.w);
     vOpacity = aOpacity;
+    // The model Z-axis does not move a quad: its position is always at local Z=0.
+    vRingProgress = aModel[2].w - 1.0;
     vHud = aUvRect.x < 0.0 ? 1 : 0;
 }
 )";
 const char* uiFragment = R"(#version 300 es
 precision highp float;
 in vec2 vUv;
+in vec2 vQuadPoint;
 flat in float vOpacity;
+flat in float vRingProgress;
 flat in lowp int vHud;
 uniform sampler2D uTexture;
 uniform sampler2D uHud;
 uniform bool uLinearize;
 out vec4 outColor;
 vec3 linear(vec3 c){return mix(c/12.92,pow((c+0.055)/1.055,vec3(2.4)),step(vec3(0.04045),c));}
+float ringStroke(float distanceToArc, float aa) {
+    const float halfWidth = .024;
+    return 1.0 - smoothstep(halfWidth - aa * .5, halfWidth + aa * .5, distanceToArc);
+}
+float ringCoverage(vec2 point, float progress, float aa) {
+    const float radius = .40;
+    const float tau = 6.28318530718;
+    float radiusDistance = abs(length(point) - radius);
+    float track = ringStroke(radiusDistance, aa);
+    if (track <= 0.0) return 0.0;
+    // Palm-local coordinates start toward the fingers and sweep counterclockwise.
+    float vertical = abs(point.y) < .000001 ? .000001 : point.y;
+    float turn = fract(atan(-point.x, vertical) / tau);
+    float arcDistance = radiusDistance;
+    if (turn > progress) {
+        float endAngle = progress * tau;
+        vec2 start = vec2(0.0, radius);
+        vec2 end = radius * vec2(-sin(endAngle), cos(endAngle));
+        arcDistance = min(length(point - start), length(point - end));
+    }
+    return max(.22 * track, ringStroke(arcDistance, aa));
+}
 void main(){
     // Canvas has already antialiased the glyphs. Keep their original strokes at
     // reading distance, then blend down the mip chain as the panel gets smaller.
     // Compute gradients before selecting the sampler. Halving them keeps the original -1 LOD bias.
     vec2 dx = .5 * dFdx(vUv);
     vec2 dy = .5 * dFdy(vUv);
+    vec2 quadDx = dFdx(vQuadPoint);
+    vec2 quadDy = dFdy(vQuadPoint);
     vec4 c = vHud == 1 ? textureGrad(uHud, vUv, dx, dy) : textureGrad(uTexture, vUv, dx, dy);
     if (uLinearize && c.a > 0.0001) c.rgb = linear(c.rgb / c.a) * c.a;
-    outColor = c * clamp(vOpacity, 0.0, 1.0);
+    float coverage = 1.0;
+    if (vRingProgress >= 0.0) {
+        float aa = clamp(max(length(quadDx), length(quadDy)), .001, .065);
+        coverage = ringCoverage(vQuadPoint, clamp(vRingProgress, 0.0, 1.0), aa);
+    }
+    outColor = c * (clamp(vOpacity, 0.0, 1.0) * coverage);
 }
 )";
 const char* presentVertex = R"(#version 300 es

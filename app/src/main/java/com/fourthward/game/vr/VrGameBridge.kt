@@ -475,15 +475,17 @@ class VrGameBridge(context: Context, skipStartup: Boolean = false) {
             it.currentStep.narration, it.isAnimating, voiceLabel,
             geometryTopic = it.definition.geometryTopic, anchorPose = lessonAnchor, motionTopic = it.definition.motionTopic,
             gesture = it.currentStep.gesture) }
+        val handFeedbackCurrent = navigationRevision == commandPage && !aim.consumesTrigger
         val uiFrame = ui.render(VrUiState(activeLesson?.let { Math.toDegrees(it.scene.angleRadians) } ?: game.rotationDegrees, tutorialStatus(), panel,
             panelPose = if (focused) panelPose?.renderPose() else null, headPose = lastHead.renderPose(),
             lesson = lessonStatus, panelScale = lessonPanelScale,
             active = focused && tracked != null, outsideArea = outside, pageRevision = navigationRevision,
             feedbackRevision = feedbackRevision,
-            aimOrigin = hand.aimOrigin?.takeIf { navigationRevision == commandPage && !aim.consumesTrigger && pointer == hand.pointer },
-            pinchGuide = hand.pinchGuide?.takeIf { navigationRevision == commandPage && !aim.consumesTrigger },
+            aimOrigin = hand.aimOrigin?.takeIf { handFeedbackCurrent && pointer == hand.pointer },
+            pinchGuide = hand.pinchGuide?.takeIf { handFeedbackCurrent },
             practiceSwipe = hand.rotation.guide.takeIf { setupStep == HandSetup.Step.ROTATE },
-            practiceHoldProgress = if (setupStep == HandSetup.Step.SUMMON) hand.panelHoldProgress else 0.0), now)
+            leftPanelHold = hand.leftPanelHold.takeIf { handFeedbackCurrent },
+            rightPanelHold = hand.rightPanelHold.takeIf { handFeedbackCurrent }), now)
         val gameplayScene = !welcomeVisible && activeLesson == null && gameplaySpace != null
         val geometry = if (gameplayScene) gameplayMeshCache.update(game) else {
             gameplayMeshCache.clear()

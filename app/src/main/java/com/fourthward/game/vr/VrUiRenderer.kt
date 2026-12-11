@@ -178,7 +178,8 @@ data class VrUiState(
     val aimOrigin: Vec3? = null,
     val pinchGuide: VrPinchGuide? = null,
     val practiceSwipe: SwipeGuide? = null,
-    val practiceHoldProgress: Double = 0.0,
+    val leftPanelHold: VrPanelHold? = null,
+    val rightPanelHold: VrPanelHold? = null,
 )
 
 internal data class VrAtlasRegion(val x: Int, val y: Int, val width: Int, val height: Int)
@@ -373,15 +374,19 @@ class VrUiRenderer {
             }
         } else null
         val quads = ArrayList<Float>(21 * 80)
-        fun add(region: Region, pose: VrPose, width: Double, height: Double, opacity: Double = 1.0, hud: Boolean = false) {
+        fun add(region: Region, pose: VrPose, width: Double, height: Double, opacity: Double = 1.0,
+                hud: Boolean = false, ringProgress: Double? = null) {
             if (opacity <= .001 || width <= .000001 || height <= .000001) return
             val r = pose.right * width; val u = pose.up * height; val n = pose.normal; val p = pose.position
             // The shader uses the U sign to select the texture and samples its absolute value.
             val uWidth = if (hud) -VrHudAtlas.width.toFloat() else VrUiAtlas.width.toFloat()
             val vHeight = if (hud) VrHudAtlas.height.toFloat() else VrUiAtlas.height.toFloat()
+            // All quad vertices have local Z=0. The unused fourth element of that axis
+            // distinguishes a procedural ring and carries its progress without a new buffer.
+            val ring = ringProgress?.let { 1f + it.toFloat() } ?: 0f
             quads.addAll(listOf(r.x.toFloat(), r.y.toFloat(), r.z.toFloat(), 0f,
                 u.x.toFloat(), u.y.toFloat(), u.z.toFloat(), 0f,
-                n.x.toFloat(), n.y.toFloat(), n.z.toFloat(), 0f,
+                n.x.toFloat(), n.y.toFloat(), n.z.toFloat(), ring,
                 p.x.toFloat(), p.y.toFloat(), p.z.toFloat(), 1f,
                 (region.x + .5f) / uWidth, (region.y + .5f) / vHeight,
                 (region.x + region.width - .5f) / uWidth, (region.y + region.height - .5f) / vHeight,
@@ -500,13 +505,6 @@ class VrUiRenderer {
                 }
             }
             add(backing, offset(panelPose, 0.0, 0.0, -.0015 * scale), width, height, opacity)
-            if (layout === HandSetup.start && state.practiceHoldProgress > 0.0) {
-                val y = -height * .16
-                val progressPose = offset(panelPose, 0.0, 0.0, .002)
-                line(progressPose, -width * .45, y, width * .45, y, .003, baseRegion, opacity)
-                line(progressPose, -width * .45, y, width * (-.45 + .90 * state.practiceHoldProgress),
-                    y, .002, yellowRegion, opacity)
-            }
             // A quiet aperture forms before the content, echoing the reference HUD's layered reveal.
             if (panel.startLabel == null) corners(offset(panelPose, 0.0, 0.0, -.0012 * scale), width - .001, height - .001,
                 .012 * UiMotionTokens.out(movement.entryAge / .3), opacity * .50)
@@ -652,6 +650,16 @@ class VrUiRenderer {
                 trackingLine(start, start + guide.direction * .018, .0025, mintRegion, .85)
             }
         }
+        if (state.active && !state.outsideArea) {
+            fun drawPanelHold(hold: VrPanelHold?) {
+                if (hold == null) return
+                val toHead = state.headPose.position - hold.pose.position
+                if (toHead.dot(hold.pose.normal) <= 0.0) return
+                add(yellowRegion, hold.pose, .072, .072, ringProgress = hold.progress)
+            }
+            drawPanelHold(state.leftPanelHold)
+            drawPanelHold(state.rightPanelHold)
+        }
         if (state.active && state.outsideArea) {
             // Last quad stays visible in the welcome hall, lessons, game, and modal pages.
             add(VrUiAtlas.outsideWarning, offset(state.headPose, 0.0, .22, -.90), .42, .056)
@@ -791,7 +799,7 @@ class VrUiRenderer {
         Ink.paragraph(c, status.hint, 18f, 104f, 604, 46, Ink.paint(20f, p.muted))
         Ink.footer(c, 640f, 184f, 151f, p)
         val controls = when {
-            !status.keyboardMode -> status.gesture?.hint ?: "抓握回拉前进 · 右手掌心向前横移旋转 · 掌心朝自己或朝上 3 秒开面板"
+            !status.keyboardMode -> status.gesture?.hint ?: "抓握回拉前进 · 右手掌心向前横移旋转 · 掌心朝自己或朝上 $PANEL_SUMMON_SECONDS 秒开面板"
             status.expedition -> "WASD 随视线移动 · 空格/Shift 升降 · Q/E 旋转 · H 提示"
             status.locomotionLocked -> "Q/E 旋转 · M 面板 · L 关卡路线"
             else -> "WASD 随视线移动 · 空格/Shift 升降 · Q/E 旋转 · M 面板"

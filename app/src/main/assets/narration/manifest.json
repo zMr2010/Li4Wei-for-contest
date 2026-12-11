@@ -10,11 +10,17 @@
   "clips": [
     {
       "id": "l1_plane",
-      "textSha256": "2d7fac5ac01e0cd12e9b7caf2f9335e9b532257ecc0d9a1079c2e73bb8686f66",
-      "audioSha256": "b25366f74405e92f2b594ce8b54ef9028cb4b37351ab5544cd4e82c1c3bd6b3e",
+      "textSha256": "51a95e33dabe28900996306f8a2d892fc1ab43d6222f61a65e2b7ad19f907f6c",
+      "audioSha256": "b549e70553008999d38242ed40aaf67fbfe5e65259dad49a79ef1cbdbff24140",
       "requestSha256": "1110df753bcebb8b31f665ffde55a2e806c9b09a1fd7226d168b45311d1e8315",
-      "durationSeconds": 16.625488,
-      "bytes": 268364
+      "durationSeconds": 15.525488,
+      "bytes": 249955,
+      "synthesisText": "看这张竖着的平面，它就是小人的整个世界。你可以走到侧面看一看。想打开面板，张开任一只手，掌心朝向自己或朝上，保持三秒。对准按钮，捏合拇指和食指，再松开，就能点击。也可以用食指轻轻戳一下。",
+      "sourceAudioSha256": "b25366f74405e92f2b594ce8b54ef9028cb4b37351ab5544cd4e82c1c3bd6b3e",
+      "removedSeconds": [
+        9.55,
+        10.65
+      ]
     },
     {
       "id": "l1_walk",

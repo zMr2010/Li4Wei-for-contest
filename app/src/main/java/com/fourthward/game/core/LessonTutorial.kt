@@ -16,7 +16,7 @@ enum class LessonGesture(val hint: String) {
     ROTATE_LEFT("右手前伸，掌心向前。向左划出辅助线，沿线左移减小角度。"),
     ROTATE("右手前伸，掌心向前。横移后沿线旋转，放下手即可结束。"),
     ROTATE_THEN_WALK("右手张掌向前，沿线横移旋转。面向目标，抓握后回拉前进。"),
-    PANEL("任一手张开，掌心朝自己或朝上保持 3 秒开面板。把手伸到面板前，握拳关闭。"),
+    PANEL("任一手张开，掌心朝自己或朝上保持 1.5 秒开面板。把手伸到面板前，握拳关闭。"),
 }
 
 data class LessonStep(
@@ -167,7 +167,7 @@ object LessonTutorials {
                 id = "l1_plane",
                 title = "它生活在一个平面里",
                 gesture = LessonGesture.PANEL,
-                narration = "看这张竖着的平面，它就是小人的整个世界。你可以走到侧面看一看。想打开面板，张开任一只手，掌心朝向自己或朝上，保持三秒。对准按钮，捏合拇指和食指，再松开，就能点击。也可以用食指轻轻戳一下。",
+                narration = "看这张竖着的平面，它就是小人的整个世界。你可以走到侧面看一看。想打开面板，张开任一只手，掌心朝向自己或朝上。对准按钮，捏合拇指和食指，再松开，就能点击。也可以用食指轻轻戳一下。",
                 durationSeconds = 0.0, from = pose(start),
             ),
             LessonStep(

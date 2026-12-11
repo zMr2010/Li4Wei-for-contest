@@ -10,7 +10,8 @@ class VrRenderFrame(
     @JvmField val worldVertices: FloatArray? = null,
     /** Canvas ARGB8888 atlas; native blending must account for Android premultiplied alpha. */
     @JvmField val uiBitmap: Bitmap? = null,
-    /** Foreground quads: model (16), UV bounds (4), opacity (1). Negative U selects the HUD texture. */
+    /** Foreground quads: model (16), UV bounds (4), opacity (1). Negative U selects the HUD texture.
+     * Model Z-axis W is 0 for a normal quad or 1 + progress for a procedural ring. */
     @JvmField val uiQuads: FloatArray = floatArrayOf(),
     /** Independent triangle stream. Empty clears it, null retains the GPU buffer. */
     @JvmField val effectsVertices: FloatArray? = null,

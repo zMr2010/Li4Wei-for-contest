@@ -128,6 +128,29 @@ internal object VrTrackingMath {
         return Pose(position, right, normal.cross(right), normal)
     }
 
+    /** Aligns the progress ring to the palm mesh, with the top pointing toward the fingers. */
+    fun palmProgressPose(hand: HandLandmarks, palmarSide: Vec3): VrPose? {
+        val up = unit(hand.middle.base - hand.wrist) ?: return null
+        val span = hand.index.base - hand.little.base
+        val across = unit(span - up * span.dot(up)) ?: return null
+        val meshNormal = up.cross(across)
+        val facing = meshNormal.dot(palmarSide)
+        if (!facing.isFinite() || kotlin.math.abs(facing) < 1e-6) return null
+        val normal = if (facing > 0.0) meshNormal else meshNormal * -1.0
+
+        // Match the heel, palm and knuckle rings in tracked_hands.hpp. A flat overlay
+        // rides above their highest point even when the knuckles lift from the wrist.
+        val scale = (span.dot(across) / .064).coerceIn(.70, 1.35)
+        val knuckles = (hand.index.base + hand.little.base) * .5
+        val knuckleLift = (knuckles - hand.wrist).dot(normal)
+        val surfaceLift = maxOf(.0155 * scale, .61 * knuckleLift + .017 * scale,
+            knuckleLift + .010 * scale)
+        val palmLift = (hand.palm - hand.wrist).dot(normal)
+        if (!palmLift.isFinite()) return null
+        val center = hand.palm + normal * (surfaceLift + .002 - palmLift)
+        return VrPose(center, up.cross(normal), up, normal)
+    }
+
     /** Keep the start map within arm's reach and upright even when the first tracked pose is tilted. */
     fun startPanelPose(head: Pose): Pose? {
         val right = horizontalRight(head) ?: return null

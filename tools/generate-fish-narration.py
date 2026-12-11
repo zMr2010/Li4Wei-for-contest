@@ -111,8 +111,11 @@ def select_entries(entries, requested, output):
 
 
 def cached(entry, step, text, output, config):
+    # An edited recording still traces back to the request for its original spoken text.
+    synthesis_text = entry.get("synthesisText", text)
     return (shared.valid_entry(entry, step, shared.digest(text.encode()), output) and
-            entry.get("requestSha256") == request_hash(text, config))
+            isinstance(synthesis_text, str) and
+            entry.get("requestSha256") == request_hash(synthesis_text, config))
 
 
 def main(argv=None):
