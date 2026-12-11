@@ -4,13 +4,17 @@
 
 ## 安装正式版
 
-[下载理四维 v0.1.4 APK](https://github.com/zMr2010/Li4Wei-releases/releases/download/v0.1.4/Li4Wei-v0.1.4.apk)。同一安装包面向 PICO 和 Meta Quest 的 ARM64 Android OpenXR 设备，最低 Android 12L（API 32）。在已开启开发者模式并允许 USB 调试的设备上运行以下命令。
+[下载理四维 v1.0.0 APK](https://github.com/zMr2010/Li4Wei-releases/releases/download/v1.0.0/Li4Wei-v1.0.0.apk)。同一安装包面向 PICO 和 Meta Quest 的 ARM64 Android OpenXR 设备，最低 Android 12L（API 32）。在已开启开发者模式并允许 USB 调试的设备上运行以下命令。
 
 ```sh
-adb install -r Li4Wei-v0.1.4.apk
+adb install -r Li4Wei-v1.0.0.apk
 ```
 
 在头显应用库中打开「理四维」。正式版使用独立包名 `com.fourthward.li4wei`，可与开发版并存，两者分别保存关卡进度。
+
+### Version 1.0.0
+
+此版本将 v0.1.4 的功能和内容定为首个 1.0 正式版。
 
 ### v0.1.4 更新
 
