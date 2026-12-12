@@ -129,6 +129,7 @@ fun FourthwardPanel(state: PanelState, onAction: (PalmAction) -> Unit) {
                         PalmAction.SELECT_POKE -> "直接戳按"
                         PalmAction.SELECT_DWELL -> "悬停选择"
                         PalmAction.SELECT_CONTROLLER -> "使用手柄或键盘"
+                        PalmAction.SHOW_TUTORIAL -> "显示三维教程"
                     },
                     color = if (pressed) PalmStyle.Ink else PalmStyle.Ivory,
                     fontSize = 22.sp,

@@ -13,8 +13,8 @@ android {
         applicationId = "com.fourthward.game"
         minSdk = 35
         targetSdk = 35
-        versionCode = 7
-        versionName = "1.0.1"
+        versionCode = 8
+        versionName = "1.0.2"
 
         ndk { abiFilters.add("arm64-v8a") }
         externalNativeBuild {

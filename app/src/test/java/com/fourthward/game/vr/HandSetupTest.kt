@@ -1,6 +1,7 @@
 package com.fourthward.game.vr
 
 import com.fourthward.game.core.HandSwipeRotationState
+import com.fourthward.game.core.InputFrame
 import com.fourthward.game.core.PalmAction
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -19,17 +20,63 @@ class HandSetupTest {
         assertNull(HandSetup.startingMode("CONTROLLER"))
     }
 
-    @Test fun everyPracticeStepHasASeparateSkipTarget() {
-        for (step in HandSetup.Step.entries) {
-            val layout = HandSetup.layout(step)
+    @Test fun onlyReturningPlayersMaySkipAndEveryReturningPracticeStepHasASeparateSkipTarget() {
+        assertFalse(HandSetup.maySkip(previousLaunch = false, returning = false, storedMode = null))
+        assertFalse(HandSetup.maySkip(previousLaunch = false, returning = false, storedMode = "invalid"))
+        assertTrue(HandSetup.maySkip(previousLaunch = true, returning = false, storedMode = null))
+        assertTrue(HandSetup.maySkip(previousLaunch = false, returning = true, storedMode = null))
+        assertTrue(HandSetup.maySkip(previousLaunch = false, returning = false, storedMode = "PINCH"))
+
+        val exerciseFrames = listOf(
+            VrHandControls.Frame(opened = true),
+            VrHandControls.Frame(action = PalmAction.CONTEXT, clickedByPinch = true),
+            VrHandControls.Frame(action = PalmAction.CONTEXT),
+            VrHandControls.Frame(action = PalmAction.CONTEXT, clickedByDwell = true),
+            VrHandControls.Frame(closed = true),
+            VrHandControls.Frame(forwardMeters = .06),
+            VrHandControls.Frame(rotation = HandSwipeRotationState(true, Math.toRadians(13.0))),
+        )
+        val newPlayer = HandSetup()
+        val returningPlayer = HandSetup(canSkip = true)
+        fun checkSkipTarget() {
+            val layout = returningPlayer.layout()
             val skip = layout.buttons.single { it.action == PalmAction.BACK }
             val x = (skip.left + skip.right) / 2
             val y = (skip.top + skip.bottom) / 2
-            assertEquals(step.name, PalmAction.BACK, layout.hitTest(x, y))
+            assertEquals(returningPlayer.step.name, PalmAction.BACK, layout.hitTest(x, y))
+            assertNull(newPlayer.layout().hitTest(x, y))
         }
+        exerciseFrames.forEach { frame ->
+            checkSkipTarget()
+            assertTrue(newPlayer.apply(frame))
+            assertTrue(returningPlayer.apply(frame))
+        }
+        checkSkipTarget()
+        newPlayer.begin(controller = true)
+        returningPlayer.begin(controller = true)
+        checkSkipTarget()
+        assertTrue(newPlayer.apply(InputFrame(moveForwardMeters = .06)))
+        assertTrue(returningPlayer.apply(InputFrame(moveForwardMeters = .06)))
+        checkSkipTarget()
+
         assertTrue(HandSetup.start.buttons.any { it.action == PalmAction.SELECT_CONTROLLER })
         assertEquals(HandSetup.practice.buttons.filter { it.action == PalmAction.BACK },
             HandSetup.skipFromPractice.buttons)
+    }
+
+    @Test fun controllerOrKeyboardPlayersCanCompleteStartupPracticeWithTheirOwnControls() {
+        val setup = HandSetup()
+        setup.begin(controller = true)
+        assertEquals(HandSetup.Step.CONTROLLER_WALK, setup.step)
+        assertFalse(setup.apply(InputFrame(thetaRadians = 1.0)))
+        assertFalse(setup.apply(VrHandControls.Frame(forwardMeters = 1.0)))
+        assertFalse(setup.apply(InputFrame(moveForwardMeters = .02)))
+        assertTrue(setup.apply(InputFrame(moveRightMeters = .04)))
+        assertEquals(HandSetup.Step.CONTROLLER_ROTATE, setup.step)
+        assertFalse(setup.apply(InputFrame(moveForwardMeters = 1.0)))
+        assertTrue(setup.apply(InputFrame(thetaRadians = -.11)))
+        setup.begin(controller = false)
+        assertEquals(HandSetup.Step.SUMMON, setup.step)
     }
 
     @Test fun practiceRequiresEachRecognizedGestureBeforeChoosingThePreference() {

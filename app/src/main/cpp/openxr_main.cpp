@@ -323,6 +323,7 @@ public:
     PFNGLRENDERBUFFERSTORAGEMULTISAMPLEEXTPROC allocateTileStorage = nullptr;
     GLuint worldProgram = 0, uiProgram = 0, worldVao = 0, worldVbo = 0;
     GLuint referenceVao = 0, referenceVbo = 0;
+    GLuint sandboxVao = 0, sandboxVbo = 0;
     GLuint uiVao = 0, uiVbo = 0, uiTexture = 0, hudTexture = 0;
     GLint worldMvpUniform = -1, uiViewProjection = -1;
     GLuint effectsVao = 0, effectsVbo = 0, exhibitProgram = 0;
@@ -345,6 +346,7 @@ public:
     GLsizei worldCount = 0;
     GLsizei worldAnnotationFirst = 0, referenceCount = 0, referencePlaneFirst = 0;
     GLsizei effectsCount = 0;
+    GLsizei sandboxCount = 0;
     bool textureReady = false, hudReady = false;
     std::vector<float> quads;
     enum InputArray { Head, LeftHand, RightHand, Controls, InputArrayCount };
@@ -357,6 +359,7 @@ public:
     jfieldID controllerPulseField = nullptr;
     jfieldID verticesField = nullptr, bitmapField = nullptr, hudBitmapField = nullptr, quadsField = nullptr, effectsField = nullptr;
     jfieldID referenceVerticesField = nullptr, referencePlaneFirstField = nullptr, worldAnnotationFirstField = nullptr;
+    jfieldID sandboxVerticesField = nullptr;
     jfieldID worldModelField = nullptr, exhibitProjectionField = nullptr, lightEnvironmentField = nullptr;
     jfieldID worldGeometryOffsetField = nullptr;
     jfieldID pullGlowField = nullptr, physicalWarningField = nullptr, calibrationPreviewField = nullptr;
@@ -663,6 +666,14 @@ public:
         glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 7 * sizeof(float), nullptr);
         glEnableVertexAttribArray(1);
         glVertexAttribPointer(1, 4, GL_FLOAT, GL_FALSE, 7 * sizeof(float), reinterpret_cast<void*>(3 * sizeof(float)));
+        glGenVertexArrays(1, &sandboxVao);
+        glGenBuffers(1, &sandboxVbo);
+        glBindVertexArray(sandboxVao);
+        glBindBuffer(GL_ARRAY_BUFFER, sandboxVbo);
+        glEnableVertexAttribArray(0);
+        glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 7 * sizeof(float), nullptr);
+        glEnableVertexAttribArray(1);
+        glVertexAttribPointer(1, 4, GL_FLOAT, GL_FALSE, 7 * sizeof(float), reinterpret_cast<void*>(3 * sizeof(float)));
         glGenVertexArrays(1, &boundaryVao);
         glGenBuffers(1, &boundaryVbo);
         glBindVertexArray(boundaryVao);
@@ -866,6 +877,7 @@ public:
                 verticesField=env->GetFieldID(klass,"worldVertices","[F");bitmapField=env->GetFieldID(klass,"uiBitmap","Landroid/graphics/Bitmap;");quadsField=env->GetFieldID(klass,"uiQuads","[F");effectsField=env->GetFieldID(klass,"effectsVertices","[F");
                 hudBitmapField = env->GetFieldID(klass, "hudBitmap", "Landroid/graphics/Bitmap;");
                 referenceVerticesField = env->GetFieldID(klass, "referenceVertices", "[F");
+                sandboxVerticesField = env->GetFieldID(klass, "sandboxVertices", "[F");
                 referencePlaneFirstField = env->GetFieldID(klass, "referencePlaneFirstVertex", "I");
                 worldAnnotationFirstField = env->GetFieldID(klass, "worldAnnotationFirstVertex", "I");
                 boundaryField = env->GetFieldID(klass, "boundaryVertices", "[F");
@@ -925,6 +937,9 @@ public:
                 referencePlaneFirst = env->GetIntField(frame, referencePlaneFirstField);
                 if (referencePlaneFirst < 0 || referencePlaneFirst > referenceCount || referencePlaneFirst % 3)
                     throw std::runtime_error("Invalid reference plane vertex offset");
+            }
+            if (const auto sandbox = static_cast<jfloatArray>(env->GetObjectField(frame, sandboxVerticesField))) {
+                sandboxCount = uploadTriangles(sandbox, sandboxVbo, GL_STREAM_DRAW);
             }
             const auto model = static_cast<jfloatArray>(env->GetObjectField(frame, worldModelField));
             worldModel = identity;
@@ -1082,6 +1097,17 @@ public:
             glDepthMask(drawingExhibit?GL_TRUE:GL_FALSE);
             glBindVertexArray(effectsVao);glDrawArrays(GL_TRIANGLES,0,effectsCount);
         }
+        if (sandboxCount && !showingRoom) {
+            // Keep the demonstration readable even when it opens in front of a nearby wall.
+            // Its own geometry still occludes correctly from every physical viewing angle.
+            glDepthMask(GL_TRUE);
+            glClear(GL_DEPTH_BUFFER_BIT);
+            glDisable(GL_BLEND);
+            glUseProgram(worldProgram);
+            glUniformMatrix4fv(worldMvpUniform, 1, GL_FALSE, viewProjection.data());
+            glBindVertexArray(sandboxVao);
+            glDrawArrays(GL_TRIANGLES, 0, sandboxCount);
+        }
         if (boundaryCount) {
             // This boundary is anchored in the room, independent of the level's moving origin.
             glUseProgram(worldProgram);
@@ -1228,6 +1254,8 @@ public:
             if(worldVbo)glDeleteBuffers(1,&worldVbo);if(uiVbo)glDeleteBuffers(1,&uiVbo);
             glDeleteBuffers(1, &referenceVbo);
             glDeleteVertexArrays(1, &referenceVao);
+            glDeleteBuffers(1, &sandboxVbo);
+            glDeleteVertexArrays(1, &sandboxVao);
             if(effectsVbo)glDeleteBuffers(1,&effectsVbo);
             if(worldVao)glDeleteVertexArrays(1,&worldVao);if(uiVao)glDeleteVertexArrays(1,&uiVao);
             if(effectsVao)glDeleteVertexArrays(1,&effectsVao);

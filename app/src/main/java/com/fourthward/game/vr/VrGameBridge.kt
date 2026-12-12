@@ -10,7 +10,7 @@ import kotlin.math.abs
 
 /** JNI simulation bridge. Only frame() mutates game/gesture/render state; UI callbacks use InputState. */
 @Keep
-class VrGameBridge(context: Context, skipStartup: Boolean = false) {
+class VrGameBridge(context: Context, skipStartup: Boolean = false, restoredGuideSkippable: Boolean? = null) {
     private val room = RoomContour()
     private val stroke = BoundaryStroke(room)
     private val controllerPanelPointer = ControllerPanelPointer()
@@ -32,9 +32,25 @@ class VrGameBridge(context: Context, skipStartup: Boolean = false) {
     private val catalog = LevelCatalog(levels)
     private val levelGraph = LevelDependencyGraph(levels)
     private val uiPreferences = context.applicationContext.getSharedPreferences("ui_preferences", Context.MODE_PRIVATE)
-    private var theme = if (uiPreferences.all[DARK_MODE] == true) UiThemeMode.DARK else UiThemeMode.LIGHT
-    private var handMode = HandSetup.startingMode(uiPreferences.all[HAND_MODE])
-    private var handSetup: HandSetup? = HandSetup()
+    private val progressStore = LevelProgressStore(context)
+    private val progress = progressStore.loadLevels(levels)
+    private val resume = progressStore.loadResume(levels, progress)
+    private var theme: UiThemeMode
+    private var handMode: HandInteractionMode?
+    private var launchRecorded: Boolean
+    internal val startupGuideSkippable: Boolean
+    private var handSetup: HandSetup?
+
+    init {
+        val preferences = uiPreferences.all
+        theme = if (preferences[DARK_MODE] == true) UiThemeMode.DARK else UiThemeMode.LIGHT
+        val storedMode = preferences[HAND_MODE]
+        handMode = HandSetup.startingMode(storedMode)
+        launchRecorded = preferences[HAS_LAUNCHED] == true
+        startupGuideSkippable = restoredGuideSkippable ?: HandSetup.maySkip(launchRecorded, resume.returning, storedMode)
+        handSetup = HandSetup(startupGuideSkippable)
+    }
+
     private val guideSkipInput = VrHandControls()
     private var handSettings = false
     private var handGuideDock: VrHandControls.Panel? = null
@@ -53,9 +69,6 @@ class VrGameBridge(context: Context, skipStartup: Boolean = false) {
             showAreaPage(AreaPage.SETUP)
         }
     }
-    private val progressStore = LevelProgressStore(context)
-    private val progress = progressStore.loadLevels(levels)
-    private val resume = progressStore.loadResume(levels, progress)
     private val game = FourthwardGame(levels, progress, progressStore::save).apply {
         if (resume.index != levelIndex) selectLevel(resume.index)
     }
@@ -109,6 +122,12 @@ class VrGameBridge(context: Context, skipStartup: Boolean = false) {
     private var hoveredAction: PalmAction? = null
     private var dwellProgress = 0.0
     private var pressedAction: PalmAction? = null
+    private var contextualTutorial: InLevelTutorial? = null
+    private var tutorialSandbox: TutorialSandbox? = null
+    private var sandboxMeshUploaded = false
+    private val tutorialButtonInput = VrHandControls()
+    private var activeCue: TutorialCue? = null
+    private var cueAge = 0.0
     private var lesson: LessonPlayer? = null
     private var lessonAnchor: VrPose? = null
     private var lessonPanelScale = 1.0
@@ -146,7 +165,8 @@ class VrGameBridge(context: Context, skipStartup: Boolean = false) {
         if (focused != state.active) Log.i(TAG, "focus resumed=${state.resumed} xr=${state.xrFocused} active=${state.active}")
         focused = state.active
         soundtrack.setActive(focused)
-        narration.setActive(focused && lesson != null && !levelListVisible)
+        narration.setActive(focused && !levelListVisible && areaPage == null && !handGuideVisible &&
+            (lesson != null || activeCue != null && tutorialSandbox == null))
     }
 
     @Keep
@@ -209,6 +229,7 @@ class VrGameBridge(context: Context, skipStartup: Boolean = false) {
         val reviewBefore = stroke.canConfirm
         if (focusReset.getAndSet(false)) {
             controllerPanelPointer.reset()
+            tutorialButtonInput.resetInput()
             playArea.resetPulse()
             if (areaPage == AreaPage.DRAW) stroke.interrupt()
             handGuideDock = null
@@ -222,6 +243,10 @@ class VrGameBridge(context: Context, skipStartup: Boolean = false) {
         blockedFeedback = (blockedFeedback - clockStep).coerceAtLeast(0.0)
         deathFeedback = (deathFeedback - clockStep).coerceAtLeast(0.0)
         val tracked = VrTrackingMath.head(head)
+        if (!launchRecorded && focused && tracked != null) {
+            uiPreferences.edit().putBoolean(HAS_LAUNCHED, true).apply()
+            launchRecorded = true
+        }
         floorLocated = head?.getOrNull(9) == 1f
         roomVisible = head?.getOrNull(10) == 1f
         val left = VrTrackingMath.hand(leftHand, true, allowPartial = true)
@@ -262,7 +287,10 @@ class VrGameBridge(context: Context, skipStartup: Boolean = false) {
             !levelListVisible && areaPage == null && !handGuideVisible) {
             completionRemainingSeconds?.let { seconds ->
                 val remaining = seconds - clockStep
-                if (remaining <= 0.0) advanceAfterCompletion(tracked) else completionRemainingSeconds = remaining
+                val hearingCompletion = activeCue == TutorialCue.THROUGH && cueAge < 8.0 && panelPose == null && !debugVisible
+                if (!hearingCompletion) {
+                    if (remaining <= 0.0) advanceAfterCompletion(tracked) else completionRemainingSeconds = remaining
+                }
             }
         }
         val beforeFrame = game.frame
@@ -297,6 +325,8 @@ class VrGameBridge(context: Context, skipStartup: Boolean = false) {
                 if ((tracked.position - previousRawHead).lengthSquared() > 1e-8) motionSinceLog = true
             }
         }
+        val tutorialDock = tracked?.takeIf { focused && !outside && tutorialButtonAvailable() }
+            ?.let(::tutorialButtonDock)
         val aimDock = if (!focused || outside || tracked == null || wasDrawing) null else when {
             handGuideVisible -> handGuideDock(tracked)
             areaPage != null -> frontDock(tracked)
@@ -304,8 +334,11 @@ class VrGameBridge(context: Context, skipStartup: Boolean = false) {
                 panelPose?.let { VrHandControls.Panel(it, lessonPanelScale) } ?: activeDock(tracked)
             else -> null
         }
-        val aim = drawPanelAim ?: controllerPanelPointer.update(controls, aimDock, activePanelLayout(),
-            if (aimDock == null) emptySet() else disabledPanelActions(), ui.interactionReady(navigationRevision))
+        val aimingAtTutorial = aimDock == null && tutorialDock != null
+        val aim = drawPanelAim ?: controllerPanelPointer.update(controls, aimDock ?: tutorialDock,
+            if (aimingAtTutorial) PalmPanelLayout.tutorialButton else activePanelLayout(),
+            if (aimDock == null) emptySet() else disabledPanelActions(),
+            aimingAtTutorial || ui.interactionReady(navigationRevision))
         val actions = if (game.deathCount == beforeDeaths) {
             input.controller(controllerState(controls)?.let {
                 if (wasDrawing || aim.consumesTrigger) it.copy(activate = false, selectNext = false) else it
@@ -314,16 +347,29 @@ class VrGameBridge(context: Context, skipStartup: Boolean = false) {
         } else InputFrame()
         val commandPage = navigationRevision
         aim.click?.takeUnless { reviewChanged || completedStroke }?.let { action ->
-            panelControlFocused = true
-            selectedControl = activePanelLayout().buttons.indexOfFirst { it.action == action }
-            clickFeedback = .18
-            execute(action)
+            if (aimingAtTutorial) toggleTutorialSandbox()
+            else {
+                panelControlFocused = true
+                selectedControl = activePanelLayout().buttons.indexOfFirst { it.action == action }
+                clickFeedback = .18
+                execute(action)
+            }
         }
         for (command in actions.commands) {
             if (navigationRevision != commandPage || completedStroke || reviewChanged || (outside && command != InputCommand.TOGGLE_DEBUG_PANEL)) break
             command(command)
             // Do not apply the old page's remaining queued clicks to its replacement.
             if (navigationRevision != commandPage || game.deathCount != beforeDeaths) break
+        }
+        if (focused && tracked != null && navigationRevision == commandPage && ui.interactionReady(commandPage)) {
+            val setup = handSetup
+            val step = setup?.step
+            if (setup?.apply(actions) == true) {
+                if (step == HandSetup.Step.CONTROLLER_ROTATE) {
+                    saveHandMode(null)
+                    finishHandSetup()
+                } else resetHandSetupPage()
+            }
         }
         val previousPullPhase = lastPullPhase
         val hand = when {
@@ -336,19 +382,35 @@ class VrGameBridge(context: Context, skipStartup: Boolean = false) {
                 left.takeUnless { wasDrawing && stroke.captured || aim.consumesTrigger },
                 right.takeUnless { wasDrawing && stroke.captured || aim.consumesTrigger })
         }
-        if (aim.cursor != null && !reviewChanged && navigationRevision == commandPage && (hand.pointer == null || aim.consumesTrigger)) {
+        if (!aimingAtTutorial && aim.cursor != null && !reviewChanged && navigationRevision == commandPage && (hand.pointer == null || aim.consumesTrigger)) {
             pointer = aim.cursor
             hoveredAction = aim.hover
             pressedAction = aim.click
             dwellProgress = 0.0
         }
+        val tutorialContact = if (focused && !outside && tracked != null && tutorialDock != null &&
+            tutorialButtonAvailable() && !aim.consumesTrigger && !hand.pulling && !hand.rotation.active) {
+            tutorialButtonInput.update(handDt, tracked, left, right, tutorialDock,
+                PalmPanelLayout.tutorialButton, emptySet(), interactionReady = true, allowMotion = false,
+                panelHoldDeltaSeconds = elapsedSeconds, allowPanelDismiss = false, fixedDock = true,
+                interactionMode = handMode, allowPanelRecall = false, mixedRayPinch = handMode == null)
+        } else {
+            tutorialButtonInput.resetInput()
+            VrHandControls.Frame()
+        }
+        if (tutorialContact.action != null) toggleTutorialSandbox()
         fun canSimulate() = room.ready && !outside && !completedStroke && focused && tracked != null && navigationRevision == commandPage &&
             game.deathCount == beforeDeaths && lesson == null && !startedInLesson && !levelListVisible && !startedInLevelList &&
             areaPage == null && !handGuideVisible
         val theta = if (abs(actions.thetaRadians) > 1e-12) actions.thetaRadians
             else hand.rotation.deltaRadians
+        var rotated = 0.0
         if (canSimulate() && abs(theta) > 1e-12) {
-            if (game.rotate(theta)) motionSinceLog = true
+            val angleBefore = game.frame.angleRadians
+            if (game.rotate(theta)) {
+                rotated = Math.IEEEremainder(game.frame.angleRadians - angleBefore, Math.PI * 2.0)
+                motionSinceLog = true
+            }
             if (game.lastMotionBlocked) blockedFeedback = 0.8
         }
         var pullGlow = false
@@ -403,6 +465,24 @@ class VrGameBridge(context: Context, skipStartup: Boolean = false) {
             motionSinceLog = false
             logState("motion")
         }
+        val playing = canSimulate() && panelPose == null && !debugVisible
+        if (game.completed) tutorialSandbox = null
+        updateContextualTutorial(clockStep, elapsedSeconds, playing, tracked, right, rotated)
+        val sandboxVisible = tutorialSandbox != null && focused && tracked != null && !outside &&
+            !levelListVisible && areaPage == null && !handGuideVisible && !game.completed
+        val sandboxChanged = tutorialSandbox?.tick(clockStep, sandboxVisible) == true
+        val sandboxVertices = when {
+            sandboxVisible && (!sandboxMeshUploaded || sandboxChanged) -> tutorialSandbox?.vertices()
+            !sandboxVisible && sandboxMeshUploaded -> EMPTY_SANDBOX
+            else -> null
+        }
+        sandboxMeshUploaded = sandboxVisible
+        val button = tutorialDock?.takeIf { tutorialButtonAvailable() }?.let { dock ->
+            VrGuideButton(dock.pose.renderPose(), tutorialSandbox != null,
+                contextualTutorial?.needsAttention == true && tutorialSandbox == null,
+                aim.cursor.takeIf { aimingAtTutorial } ?: tutorialContact.pointer,
+                tutorialContact.dwellProgress, keyboardMode.get())
+        }
         val layout = activePanelLayout()
         val selected = layout.buttons.getOrNull(selectedControl)?.action
         val activeLesson = lesson
@@ -414,14 +494,15 @@ class VrGameBridge(context: Context, skipStartup: Boolean = false) {
         val panel = VrPanelState(referenceVisible,
             theme = theme,
             interactionHint = handMode.panelHint,
-            handGuideTitle = setupStep?.let { "${it.ordinal + 1} / ${HandSetup.Step.entries.size}  ${it.title}" }
+            handGuideTitle = handSetup?.title
                 ?: "面板手势设置".takeIf { handSettings },
             handGuideInstructions = when (setupStep) {
                 HandSetup.Step.SUMMON, HandSetup.Step.CHOICE -> "${handModeDescription()}。${setupStep.instructions}"
                 null -> "${handModeDescription()}。选择一种常用操作。".takeIf { handSettings }
                 else -> setupStep.instructions
             },
-            handGuideSkippable = setupStep != null,
+            handGuideSkippable = handSetup?.canSkip == true,
+            handGuideReminder = setupStep != null,
             areaInstruction = when {
                 areaPage == null -> null
                 !floorLocated -> "请在头显系统中校准地面，完成后回来绘制。"
@@ -438,7 +519,11 @@ class VrGameBridge(context: Context, skipStartup: Boolean = false) {
             } else null,
             pointer = pointer,
             dwellProgress = dwellProgress,
-            contextLabel = contextLabel(),
+            contextLabel = when {
+                setupStep?.controllerPractice == true -> "改用手势教程"
+                setupStep != null -> "练习按钮"
+                else -> contextLabel()
+            },
             referenceLabel = if (game.level.expedition != null) "提示" else "参考平面",
             referenceSelected = game.level.expedition == null && referenceVisible,
             debugMode = usingButtons && (debugVisible || welcomeVisible),
@@ -485,7 +570,8 @@ class VrGameBridge(context: Context, skipStartup: Boolean = false) {
             pinchGuide = hand.pinchGuide?.takeIf { handFeedbackCurrent },
             practiceSwipe = hand.rotation.guide.takeIf { setupStep == HandSetup.Step.ROTATE },
             leftPanelHold = hand.leftPanelHold.takeIf { handFeedbackCurrent },
-            rightPanelHold = hand.rightPanelHold.takeIf { handFeedbackCurrent }), now)
+            rightPanelHold = hand.rightPanelHold.takeIf { handFeedbackCurrent },
+            guideButton = button, cueCaption = cueCaption().takeIf { playing }), now)
         val gameplayScene = !welcomeVisible && activeLesson == null && gameplaySpace != null
         val geometry = if (gameplayScene) gameplayMeshCache.update(game) else {
             gameplayMeshCache.clear()
@@ -512,17 +598,19 @@ class VrGameBridge(context: Context, skipStartup: Boolean = false) {
         val projection = if (exhibitVisible) welcomeTesseract.projection(
             if (focused && tracked != null) clockStep else 0.0) else null
         val levelSpace = gameplaySpace
-        val playing = canSimulate() && panelPose == null && !debugVisible
         val swipe = hand.rotation.guide.takeIf { playing }
         val effects = when {
             exhibitVisible -> if (exhibitUploaded) null else WelcomeTesseract.vertices
             welcomeVisible -> floatArrayOf()
             else -> worldEffects.frame(game, clockStep, focused && tracked != null,
                 visible = activeLesson == null && !levelListVisible, sceneRevision = effectsSceneRevision,
-                showGuidance = playing,
+                showGuidance = playing && contextualTutorial == null && !catalog.isTutorial(game.levelIndex),
                 viewForward = levelSpace?.localVector(lastHead.normal * -1.0) ?: Vec3(0.0, 0.0, -1.0),
                 swipeOrigin = swipe?.let { levelSpace?.localPosition(it.origin) },
                 swipeDirection = swipe?.let { levelSpace?.localVector(it.direction) })
+        }
+        if (!welcomeVisible && worldEffects.rotationHintStarted && playing && contextualTutorial == null && activeCue == null) {
+            playCue(TutorialCue.STALLED_ROTATE)
         }
         var closestEdge = clearance
         if (focused && areaPage == null && tracked != null && room.ready) {
@@ -563,7 +651,8 @@ class VrGameBridge(context: Context, skipStartup: Boolean = false) {
             },
             pullGlow = playing && pullGlow || setupStep == HandSetup.Step.PULL && hand.pulling,
             physicalWarning = physicalWarning,
-            showTrackedHands = focused && tracked != null)
+            showTrackedHands = focused && tracked != null,
+            sandboxVertices = sandboxVertices)
     }
 
     private fun controllerState(values: FloatArray): InputControllerState? {
@@ -577,7 +666,7 @@ class VrGameBridge(context: Context, skipStartup: Boolean = false) {
     }
 
     private fun activePanelLayout(): PalmPanelSpec = when {
-        handSetup != null -> HandSetup.layout(checkNotNull(handSetup).step)
+        handSetup != null -> checkNotNull(handSetup).layout()
         handSettings -> HandSetup.settings
         areaPage == AreaPage.SETUP -> PalmPanelLayout.boundarySetup
         areaPage == AreaPage.DRAW -> if (stroke.canConfirm) PalmPanelLayout.reviewBoundary else PalmPanelLayout.drawBoundary
@@ -586,7 +675,9 @@ class VrGameBridge(context: Context, skipStartup: Boolean = false) {
         else -> PalmPanelLayout.game
     }
 
-    private fun disabledPanelActions(): Set<PalmAction> = if (handGuideVisible) emptySet() else if (areaPage != null) buildSet {
+    private fun disabledPanelActions(): Set<PalmAction> = if (handGuideVisible) {
+        if (handSetup?.canSkip == false) setOf(PalmAction.BACK) else emptySet()
+    } else if (areaPage != null) buildSet {
         if (areaPage == AreaPage.SETUP && !room.ready) add(PalmAction.BACK)
         if (!floorLocated || !roomVisible) add(PalmAction.DRAW_AREA)
         if (!floorLocated || !roomVisible) add(PalmAction.CONFIRM_AREA)
@@ -614,6 +705,7 @@ class VrGameBridge(context: Context, skipStartup: Boolean = false) {
     }
 
     private fun showAreaPage(next: AreaPage?) {
+        narration.setActive(focused && next == null && (lesson != null || activeCue != null))
         if (areaPage == null) {
             returnControl = activePanelLayout().buttons.indexOfFirst { it.action == PalmAction.DRAW_AREA }.coerceAtLeast(0)
         }
@@ -635,6 +727,14 @@ class VrGameBridge(context: Context, skipStartup: Boolean = false) {
         handGuideDock = null
         resetHands()
         showAreaPage(AreaPage.SETUP)
+    }
+
+    private fun resetHandSetupPage() {
+        resetNavigationPage()
+        handControls.resetForScene()
+        handGuideDock = null
+        selectedControl = 0
+        Log.i(TAG, "hand-setup-step=${handSetup?.step?.name}")
     }
 
     private fun handModeDescription(): String =
@@ -754,6 +854,7 @@ class VrGameBridge(context: Context, skipStartup: Boolean = false) {
             InputCommand.BACK -> {
                 if (levelListVisible) backFromList()
                 else if (debugVisible) { debugVisible = false; resetHands() }
+                else if (tutorialSandbox != null) toggleTutorialSandbox()
                 return
             }
             InputCommand.CHOOSE_LEVEL_1 -> { chooseSlot(0); return }
@@ -805,7 +906,11 @@ class VrGameBridge(context: Context, skipStartup: Boolean = false) {
             InputCommand.TOGGLE_REFERENCE -> execute(PalmAction.TOGGLE_REFERENCE)
             InputCommand.RESTART_LEVEL -> retryLevel()
             InputCommand.NEXT_LEVEL -> advanceAfterCompletion()
-            InputCommand.OPEN_LESSON -> if (game.level.expedition != null) requestHint() else enterLevel()
+            InputCommand.OPEN_LESSON -> when {
+                contextualTutorial != null -> toggleTutorialSandbox()
+                game.level.expedition != null -> requestHint()
+                LessonTutorials.hasLesson(game.levelIndex) -> enterLevel()
+            }
             else -> Unit
         }
     }
@@ -814,6 +919,7 @@ class VrGameBridge(context: Context, skipStartup: Boolean = false) {
         if (action in disabledPanelActions()) return
         if (handGuideVisible) {
             val mode = HandSetup.selection(action)
+            val setup = handSetup
             when {
                 handSettings && action == PalmAction.BACK -> showHandSettings(false)
                 handSettings && mode != null -> {
@@ -821,7 +927,15 @@ class VrGameBridge(context: Context, skipStartup: Boolean = false) {
                     showHandSettings(false)
                 }
                 action == PalmAction.BACK -> finishHandSetup()
-                action == PalmAction.SELECT_CONTROLLER || handSetup?.step == HandSetup.Step.CHOICE && mode != null -> {
+                action == PalmAction.SELECT_CONTROLLER && setup?.step == HandSetup.Step.SUMMON -> {
+                    setup.begin(controller = true)
+                    resetHandSetupPage()
+                }
+                action == PalmAction.CONTEXT && setup?.step?.controllerPractice == true -> {
+                    setup.begin(controller = false)
+                    resetHandSetupPage()
+                }
+                setup?.step == HandSetup.Step.CHOICE && mode != null -> {
                     saveHandMode(mode)
                     finishHandSetup()
                 }
@@ -870,6 +984,7 @@ class VrGameBridge(context: Context, skipStartup: Boolean = false) {
         }
         if (lesson != null) { lessonAction(action); return }
         when (action) {
+            PalmAction.SHOW_TUTORIAL -> toggleTutorialSandbox()
             PalmAction.RESET_ANGLE -> game.resetAngle()
             PalmAction.TOGGLE_REFERENCE -> if (game.level.expedition != null) requestHint() else referenceVisible = !referenceVisible
             PalmAction.CONTEXT -> if (game.completed) advanceAfterCompletion() else retryLevel()
@@ -918,7 +1033,7 @@ class VrGameBridge(context: Context, skipStartup: Boolean = false) {
             panelHoldDeltaSeconds = elapsedSeconds)
         // The skip can use the saved mode even during another gesture's exercise.
         // Motion exercises also need the skip separate from the undocked motion detector.
-        val frame = if (trainingMotion || step?.mode != null && step.mode != handMode) {
+        val frame = if (setup?.canSkip == true && (trainingMotion || step?.mode != null && step.mode != handMode)) {
             val skipLayout = if (trainingMotion) layout else HandSetup.skipFromPractice
             val skip = guideSkipInput.update(dt, head, left, right, guideDock, skipLayout, disabled,
                 interactionReady = interactionReady,
@@ -953,11 +1068,7 @@ class VrGameBridge(context: Context, skipStartup: Boolean = false) {
         pressedAction = frame.pressed
         if (frame.opened) Log.i(TAG, "hand-panel=opened at=${panelPose?.position}")
         if (frame.action != PalmAction.BACK && setup?.apply(frame) == true) {
-            resetNavigationPage()
-            handControls.resetForScene()
-            handGuideDock = null
-            selectedControl = 0
-            Log.i(TAG, "hand-setup-step=${setup.step.name}")
+            resetHandSetupPage()
             return frame
         }
         if (frame.closed && !handGuideVisible) {
@@ -1060,7 +1171,11 @@ class VrGameBridge(context: Context, skipStartup: Boolean = false) {
         completionRemainingSeconds = null
         welcomeDock = null
         welcomeModel = null
-        lesson = if (showLesson && LessonTutorials.hasLesson(game.levelIndex)) LessonPlayer(game.levelIndex) else null
+        val contextual = TutorialSandbox.supports(game.levelIndex)
+        contextualTutorial = if (contextual) InLevelTutorial(game) else null
+        tutorialSandbox = null
+        activeCue = null
+        lesson = if (!contextual && showLesson && LessonTutorials.hasLesson(game.levelIndex)) LessonPlayer(game.levelIndex) else null
         lessonAnchor = null
         narratedRevision = null
         wasLessonAnimating = false
@@ -1087,6 +1202,73 @@ class VrGameBridge(context: Context, skipStartup: Boolean = false) {
         game.restartLevel(space.localPosition(head.position))
     }
 
+    private fun tutorialButtonAvailable(): Boolean = contextualTutorial != null && room.ready && areaPage == null &&
+        !handGuideVisible && !levelListVisible && !game.completed && panelPose == null && !debugVisible
+
+    private fun tutorialButtonDock(head: VrTrackingMath.Pose): VrHandControls.Panel {
+        val right = VrTrackingMath.horizontalRight(head) ?: Vec3(1.0, 0.0, 0.0)
+        val normal = Vec3(-right.z, 0.0, right.x)
+        val position = head.position - normal * .50 - Vec3(0.0, .23, 0.0)
+        val pose = VrTrackingMath.panelPose(position, head) ?: VrTrackingMath.Pose(position, right, Vec3(0.0, 1.0, 0.0), normal)
+        return VrHandControls.Panel(pose)
+    }
+
+    private fun toggleTutorialSandbox() {
+        val tutorial = contextualTutorial ?: return
+        if (!focused || game.completed || levelListVisible || areaPage != null || handGuideVisible) return
+        if (tutorialSandbox != null) {
+            tutorialSandbox = null
+        } else {
+            tutorialSandbox = TutorialSandbox.open(game.levelIndex, lastHead, game.level.goalColorArgb)
+            tutorial.viewedSandbox()
+            stopCue()
+        }
+        Log.i(TAG, "tutorial-sandbox=${tutorialSandbox != null}")
+    }
+
+    private fun playCue(cue: TutorialCue) {
+        activeCue = cue
+        cueAge = 0.0
+        narration.setActive(true)
+        narration.play(cue.clip, guidance = true)
+        Log.i(TAG, "tutorial-cue=${cue.clip}")
+    }
+
+    private fun stopCue() {
+        if (activeCue == null) return
+        activeCue = null
+        narration.stop()
+    }
+
+    private fun cueCaption(): String? = activeCue?.text
+
+    private fun updateContextualTutorial(dt: Double, elapsedSeconds: Double, playing: Boolean,
+                                         tracked: VrTrackingMath.Pose?, right: HandLandmarks?, rotated: Double) {
+        if (lesson != null) return
+        narration.setActive(playing && tutorialSandbox == null)
+        if (!playing || tracked == null || tutorialSandbox != null) {
+            contextualTutorial?.interruptTracking()
+            return
+        }
+        activeCue?.let { cue ->
+            cueAge += dt
+            val state = narration.status.takeIf { narration.currentStepId == cue.clip }
+            val captionSeconds = (cue.text.length * .16).coerceIn(2.1, 10.0)
+            if (state == LessonNarration.Status.COMPLETED ||
+                state == LessonNarration.Status.UNAVAILABLE && cueAge >= captionSeconds || cueAge > 20.0) stopCue()
+        }
+        val space = gameplaySpace ?: return
+        val forward = space.localVector(tracked.normal * -1.0)
+        // Discontinuous poses cannot supply evidence of a lateral hand gesture or a glance.
+        if (elapsedSeconds > .20) contextualTutorial?.interruptTracking()
+        val tutorial = contextualTutorial ?: return
+        if (!game.completed) tutorial.update(dt, forward, tracked, right, rotated, activeCue == null)?.let(::playCue)
+        else if (game.level.id == "around" && tutorial.finish()) {
+            stopCue()
+            playCue(TutorialCue.THROUGH)
+        }
+    }
+
     private fun respawn() {
         // The collision already restored the level. Align it in front of the user's live pose.
         gameplaySpace = VrTrackingMath.levelSpace(lastHead, game.trackedHead)
@@ -1101,6 +1283,7 @@ class VrGameBridge(context: Context, skipStartup: Boolean = false) {
         blockedFeedback = 0.0
         deathFeedback = 2.0
         worldDirty = true
+        resetContextualTutorial()
         logState("respawn")
     }
 
@@ -1138,7 +1321,14 @@ class VrGameBridge(context: Context, skipStartup: Boolean = false) {
         worldDirty = true
         blockedFeedback = 0.0
         deathFeedback = 0.0
+        resetContextualTutorial()
         logState(if (restored) "checkpoint-retry" else "restart")
+    }
+
+    private fun resetContextualTutorial() {
+        if (contextualTutorial != null) contextualTutorial = InLevelTutorial(game)
+        tutorialSandbox = null
+        stopCue()
     }
 
     private fun requestHint() {
@@ -1190,57 +1380,12 @@ class VrGameBridge(context: Context, skipStartup: Boolean = false) {
     fun close() { narration.close(); soundtrack.close(); ui.close(); worldEffects.reset(); resetHands(); input.setEnabled(false) }
 
     private fun tutorialStatus(): VrTutorialStatus {
-        val geometryLesson = game.level.geometryTopic != null
-        val motionStudy = game.level.motionTopic != null
-        val chapter = catalog.groups[catalog.groupForLevel(game.levelIndex)]
-        val expedition = game.level.expedition
-        val instruction = when {
-            deathFeedback > 0.0 -> if (game.level.motionPuzzle == MotionPuzzle.DRIFTING_PASSAGE)
-                "被漂游体撞到，已回到起点。" else "被移动墙撞到，已回到起点。"
-            game.completed -> when {
-                nextCompletionLevel() != null -> if (completionRemainingSeconds != null) "本课完成。即将进入下一课。"
-                    else "本课完成。按 N 或在掌心选择「下一课」。"
-                completionRemainingSeconds != null -> "本关完成。即将打开关卡路线。"
-                catalog.isTutorial(game.levelIndex) && game.tutorialRouteComplete -> "教程主线完成。按 N 查看游玩支线。"
-                catalog.isTutorial(game.levelIndex) -> "本课完成。按 N 返回关卡路线。"
-                else -> "本关完成。按 N 返回关卡路线，选择新的挑战。"
-            }
-            expedition != null -> game.missionInstruction ?: game.level.instruction
-            geometryLesson || motionStudy -> game.observationInstruction ?: game.level.instruction
-            else -> game.level.instruction
+        val nextObservation = game.level.geometryTopic?.let { topic ->
+            GeometryExhibits.observations(topic).getOrNull(game.observationStep)?.angleDegrees?.toInt()
         }
-        val p = game.playerFootWorld()
-        val goalHidden = game.levelIndex == 1 && game.visibleSpheres().none { it.source.id == "goal" }
-        val hint = if (game.completed) "T 可重玩本关 · L 选择关卡"
-            else if (expedition != null) game.missionHint?.let { "提示 ${game.hintTier} / 3 · $it" }
-                ?: "需要线索时，按 H 或在掌心选择「提示」。"
-            else if (geometryLesson || motionStudy) game.observationHint ?: "保持当前截面，完成提示中的观察。"
-            else when (game.levelIndex) {
-            0 -> "沿当前平面向前约 2.4 米，走到青色旗帜。"
-            1 -> if (goalHidden) "转到约 90°，金色出口会进入当前切片。"
-                else "保持角度，向右靠近旗帜，再向前走；只旋转不会移动你。"
-            2 -> when {
-                abs(p.x) >= 3.0 || p.w <= -6.0 -> "你仍在封闭空间外；可重试，先转到 90° 再向右移动。"
-                p.w > -2.9 && abs(p.y) < 0.95 -> "当前切片没有入口。转到 90°，向右移动约 1.2 米。"
-                p.w > -2.9 -> "已离开墙体所在范围。沿 w 向前约 3 米，与封闭空间内部对齐。"
-                abs(p.y) > 0.35 -> if (p.y > 0.0) "转到 90°，向左返回封闭空间内部，靠近绿色旗帜。" else "转到 90°，向右返回封闭空间内部，靠近绿色旗帜。"
-                else -> "向前走到绿色旗帜，完成教程。"
-            }
-            else -> game.level.hint
-        }
-        val gesture = when {
-            game.completed -> LessonGesture.PANEL
-            goalHidden -> LessonGesture.ROTATE
-            game.levelIndex == 1 -> LessonGesture.WALK
-            else -> LessonTutorials.all().firstOrNull { it.levelIndex == game.levelIndex }?.steps?.last()?.gesture
-        }
-        return VrTutorialStatus(catalog.localNumber(game.levelIndex) - 1, chapter.levelIndices.size, game.level.title, instruction, hint,
-            game.completed, if (geometryLesson || motionStudy || expedition != null) null else (p - game.level.goal.center).length(), blockedFeedback > 0.0 || game.physicalContact, keyboardMode.get(),
-            locomotionLocked = game.locomotionLocked, expedition = expedition != null,
-            checkpointAvailable = game.hasCheckpoint,
-            progressLabel = expedition?.checkpoints?.takeIf { it.isNotEmpty() }
-                ?.let { "路标 ${game.completedCheckpointIds.size} / ${it.size}" },
-            levelCode = catalog.levelCode(game.levelIndex), chapterTitle = chapter.title, gesture = gesture)
+        return VrTutorialStatus(game.level.title, catalog.levelCode(game.levelIndex), game.completed, keyboardMode.get(),
+            objectives = if (contextualTutorial == null) ObjectiveFlow.forGame(game) else emptyList(),
+            manualHint = game.missionHint, observationAngle = nextObservation)
     }
 
     private fun VrTrackingMath.Pose.renderPose() = VrPose(position, right, up, normal)
@@ -1256,7 +1401,9 @@ class VrGameBridge(context: Context, skipStartup: Boolean = false) {
         const val TAG = "FourthwardXR/Game"
         const val DARK_MODE = "dark_mode"
         const val HAND_MODE = "hand_mode"
+        const val HAS_LAUNCHED = "has_launched_vr"
         const val COMPLETION_FEEDBACK_SECONDS = .9
+        val EMPTY_SANDBOX = floatArrayOf()
         val levelActions = PalmPanelLayout.levelActions
     }
 }

@@ -5,7 +5,7 @@ enum class PalmAction {
     /** Visible map slots; the viewport maps them to stable absolute level indices. */
     LEVEL_1, LEVEL_2, LEVEL_3, LEVEL_4, LEVEL_5, LEVEL_6, LEVEL_7, LEVEL_8, LEVEL_9,
     PREVIOUS_GROUP, NEXT_GROUP, TOGGLE_THEME, DRAW_AREA, CONFIRM_AREA,
-    HAND_SETTINGS, SELECT_PINCH, SELECT_POKE, SELECT_DWELL, SELECT_CONTROLLER,
+    HAND_SETTINGS, SELECT_PINCH, SELECT_POKE, SELECT_DWELL, SELECT_CONTROLLER, SHOW_TUTORIAL,
 }
 
 /** Normalized panel coordinates with positive depth in front of the panel. */
@@ -74,6 +74,9 @@ object PalmPanelLayout {
         NormalizedButtonRect(PalmAction.TOGGLE_THEME, .04, .80, .48, .975),
         NormalizedButtonRect(PalmAction.DRAW_AREA, .52, .80, .96, .975),
         NormalizedButtonRect(PalmAction.HAND_SETTINGS, .69, .025, .96, .165),
+    ))
+    val tutorialButton = PalmPanelSpec(360, 88, .22, listOf(
+        NormalizedButtonRect(PalmAction.SHOW_TUTORIAL, .0, .0, 1.0, 1.0),
     ))
     val boundarySetup = PalmPanelSpec(560, 172, .38, listOf(
         NormalizedButtonRect(PalmAction.DRAW_AREA, .04, .57, .96, .93),

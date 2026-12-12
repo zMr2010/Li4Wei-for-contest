@@ -970,11 +970,11 @@ class VrHandControlsTest {
     }
 
     @Test fun savedRayPinchCanSkipAPokeExerciseFromADistance() {
-        val guide = HandSetup()
+        val guide = HandSetup(canSkip = true)
         assertTrue(guide.apply(VrHandControls.Frame(opened = true)))
         assertTrue(guide.apply(VrHandControls.Frame(action = PalmAction.CONTEXT, clickedByPinch = true)))
         assertEquals(HandSetup.Step.POKE, guide.step)
-        val practice = HandSetup.layout(guide.step)
+        val practice = guide.layout()
         val skip = HandSetup.skipFromPractice
         val panel = VrHandControls.Panel(checkNotNull(VrTrackingMath.panelPose(reach, head)))
         val exerciseControls = VrHandControls()

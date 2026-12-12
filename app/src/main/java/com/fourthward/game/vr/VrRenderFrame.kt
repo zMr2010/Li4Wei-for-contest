@@ -35,4 +35,6 @@ class VrRenderFrame(
     /** Frequently changing angle and tutorial cards, at their original texel density. */
     @JvmField val hudBitmap: Bitmap? = null,
     @JvmField val showTrackedHands: Boolean = false,
+    /** Opaque teaching model in tracking space. Null retains the mesh and empty clears it. */
+    @JvmField val sandboxVertices: FloatArray? = null,
 )

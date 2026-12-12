@@ -6,6 +6,7 @@ import com.fourthward.game.core.Vec3
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
+import kotlin.math.roundToInt
 import kotlin.math.sin
 
 /**
@@ -13,7 +14,7 @@ import kotlin.math.sin
  *
  * The native renderer draws these straight-alpha xyzrgba triangles with depth testing,
  * but without depth writes. Landmark positions come from actual sections. Guidance
- * strokes stay near the player and disappear on completion or a new objective.
+ * dots stay near the player and disappear after leaving the area or reaching a new objective.
  */
 class VrWorldEffects {
     private var sceneKey: Pair<String, Long>? = null
@@ -24,6 +25,7 @@ class VrWorldEffects {
     private val appearedAt = mutableMapOf<String, Double>()
     private val confirmedAt = mutableMapOf<String, Double>()
     private val guidance = StalledGuidance()
+    var rotationHintStarted = false; private set
 
     /**
      * [sceneRevision] changes on restart/return-to-checkpoint, not on ordinary movement.
@@ -56,6 +58,7 @@ class VrWorldEffects {
         val step = if (active && visible && deltaSeconds.isFinite()) deltaSeconds.coerceIn(0.0, .1) else 0.0
         time += step
         val cue = guidance.update(game, step, active && visible && showGuidance)
+        rotationHintStarted = guidance.rotationHintStarted
 
         val checkpointByVolume = game.level.expedition?.checkpoints.orEmpty().associateBy { it.volume.id }
         val firstPending = game.level.expedition?.checkpoints?.firstOrNull { it.id !in checkpoints }?.id
@@ -84,7 +87,7 @@ class VrWorldEffects {
 
         val mesh = EffectMesh(sections.size + (if (cue != null) 1 else 0) + (if (showSwipe) 1 else 0))
         if (showSwipe) swipeGuide(mesh, checkNotNull(swipeOrigin), checkNotNull(swipeDirection), game.trackedHead)
-        if (cue != null) guidanceStrokes(mesh, game, cue, viewForward)
+        if (cue != null) guidanceDots(mesh, game, cue, viewForward)
         sections.forEach { section ->
             val id = section.source.id
             val checkpoint = checkpointByVolume[id]
@@ -121,37 +124,35 @@ class VrWorldEffects {
         appearedAt.clear()
         confirmedAt.clear()
         guidance.reset()
+        rotationHintStarted = false
     }
 
-    private fun guidanceStrokes(mesh: EffectMesh, game: FourthwardGame, cue: GuidanceCue, viewForward: Vec3) {
+    private fun guidanceDots(mesh: EffectMesh, game: FourthwardGame, cue: GuidanceCue, viewForward: Vec3) {
         val floor = game.frame.local(game.playerFootWorld()) + Vec3(0.0, .045, 0.0)
-        val tint = when (cue) {
-            is GuidanceCue.Turn -> Color.fromArgb(0xffffc66d.toInt())
-            is GuidanceCue.Walk -> Color.fromArgb(game.level.expedition?.checkpoints
-                ?.firstOrNull { it.id !in game.completedCheckpointIds }?.colorArgb ?: game.level.goalColorArgb)
-        }
         val forward = viewForward.copy(y = 0.0).let {
             if (it.lengthSquared() > .0001) it * (1 / it.length()) else Vec3(0.0, 0.0, -1.0)
         }
         val right = Vec3(-forward.z, 0.0, forward.x)
-        // Travel of the highlight along these short inlaid strokes conveys direction
-        // without a floating arrow or a HUD message. Fade in over two seconds.
-        for (i in 0 until 5) {
-            val t = (i + .5) / 5.0
-            val strength = (.065 + .11 * (.5 + .5 * cos(2 * PI * (time * .55 - t)))) * guidance.reveal
-            fun point(u: Double): Vec3 = when (cue) {
-                is GuidanceCue.Walk -> floor + cue.delta * u
+        val count = when (cue) {
+            is GuidanceCue.Walk -> (cue.delta.length() / .17).roundToInt().coerceIn(1, 8)
+            is GuidanceCue.Turn -> 7
+        }
+        // The highlight travels outward for a walk and along the arc for a slice turn.
+        for (i in 0 until count) {
+            val t = (i + 1.0) / (count + 1.0)
+            val strength = (.62 + .29 * cos(2 * PI * (time * .53 - t))) * guidance.reveal
+            val point = when (cue) {
+                is GuidanceCue.Walk -> floor + cue.delta * t
                 is GuidanceCue.Turn -> {
-                    val angle = (u - .5) * 1.35 * cue.direction
-                    floor + right * (.86 * sin(angle)) + forward * (.86 * cos(angle))
+                    val angle = (t - .5) * 1.65 * cue.direction
+                    floor + right * (.96 * sin(angle)) + forward * (.96 * cos(angle))
                 }
             }
-            val from = point(t - .025)
-            val to = point(t + .025)
-            // Floor cues lie flush with the ground. A descent cue can run vertically.
-            val normal = if (cue is GuidanceCue.Walk && abs(cue.delta.y) > .01) game.trackedHead - from
-                else Vec3(0.0, 1.0, 0.0)
-            mesh.stroke(from, to, normal, .006, tint, strength)
+            if (cue is GuidanceCue.Walk && abs(cue.delta.y) > .01) {
+                mesh.dot(point, facingRight(point, game.trackedHead), Vec3(0.0, 1.0, 0.0), .05, TRAIL, strength)
+            } else {
+                mesh.dot(point, right, forward, .05, TRAIL, strength)
+            }
         }
     }
 
@@ -308,17 +309,36 @@ class VrWorldEffects {
             triangle(from - halfWidth, to + halfWidth, to - halfWidth, color, opacity)
         }
 
-        private fun triangle(a: Vec3, b: Vec3, c: Vec3, color: Color, opacity: Double) {
-            if (cursor + 21 > vertices.size) return
-            for (point in listOf(a, b, c)) {
-                vertices[cursor++] = point.x.toFloat()
-                vertices[cursor++] = point.y.toFloat()
-                vertices[cursor++] = point.z.toFloat()
-                vertices[cursor++] = color.r
-                vertices[cursor++] = color.g
-                vertices[cursor++] = color.b
-                vertices[cursor++] = opacity.coerceIn(0.0, 1.0).toFloat()
+        fun dot(center: Vec3, right: Vec3, up: Vec3, radius: Double, color: Color, opacity: Double) {
+            if (opacity <= .001) return
+            val segments = 10
+            fun rim(i: Int): Vec3 {
+                val angle = i * 2.0 * PI / segments
+                return center + right * (radius * cos(angle)) + up * (radius * sin(angle))
             }
+            var previous = rim(0)
+            for (i in 1..segments) {
+                val next = rim(i)
+                triangle(center, previous, next, color, opacity, edgeOpacity = 0.0)
+                previous = next
+            }
+        }
+
+        private fun triangle(a: Vec3, b: Vec3, c: Vec3, color: Color, opacity: Double, edgeOpacity: Double = opacity) {
+            if (cursor + 21 > vertices.size) return
+            vertex(a, color, opacity)
+            vertex(b, color, edgeOpacity)
+            vertex(c, color, edgeOpacity)
+        }
+
+        private fun vertex(point: Vec3, color: Color, opacity: Double) {
+            vertices[cursor++] = point.x.toFloat()
+            vertices[cursor++] = point.y.toFloat()
+            vertices[cursor++] = point.z.toFloat()
+            vertices[cursor++] = color.r
+            vertices[cursor++] = color.g
+            vertices[cursor++] = color.b
+            vertices[cursor++] = opacity.coerceIn(0.0, 1.0).toFloat()
         }
 
         fun finish() = if (cursor == 0) EMPTY else vertices.copyOf(cursor)
@@ -333,5 +353,6 @@ class VrWorldEffects {
         private val SIGNAL = Color.fromArgb(0xfffffa00.toInt())
         private val SUCCESS = Color.fromArgb(0xff9ae3b1.toInt())
         private val GUIDE = Color.fromArgb(0xffa4e7ef.toInt())
+        private val TRAIL = Color.fromArgb(0xffffec62.toInt())
     }
 }

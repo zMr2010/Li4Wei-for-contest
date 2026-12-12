@@ -1,12 +1,14 @@
 package com.fourthward.game.vr
 
+import com.fourthward.game.core.InputFrame
 import com.fourthward.game.core.NormalizedButtonRect
 import com.fourthward.game.core.PalmAction
 import com.fourthward.game.core.PalmPanelSpec
 import kotlin.math.abs
+import kotlin.math.hypot
 
 /** Startup practice uses the same recognized events as gameplay. */
-internal class HandSetup {
+internal class HandSetup(val canSkip: Boolean = false) {
     enum class Step(val title: String, val instructions: String, val mode: HandInteractionMode? = null) {
         SUMMON("打开掌心面板", "张开任一只手，掌心朝自己或朝上，保持 $PANEL_SUMMON_SECONDS 秒，等掌心的黄色进度环填满。"),
         PINCH("远处指向，再捏合", "用食指指向练习按钮，等光标落在上面，再捏合拇指和食指。捏住会锁定按钮，松开即确认。", HandInteractionMode.PINCH),
@@ -15,12 +17,45 @@ internal class HandSetup {
         CLOSE("收起掌心面板", "把任一只手放到面板正前方，握拳一次。"),
         PULL("抓握回拉前进", "原地面向前方，伸出任一只手，握拳后往胸前回拉。练习时你的位置不会移动。"),
         ROTATE("横移右手转动切片", "右手前伸，手掌张开、掌心朝前。向左或向右横移，沿出现的浅青轨迹继续移动。"),
-        CHOICE("选择常用的面板操作", "可选择一种方式用于游戏面板，或跳过引导并沿用当前设置。"),
+        CHOICE("选择常用的面板操作", "选择一种常用的面板操作，完成引导。"),
+        CONTROLLER_WALK("用手柄或键盘移动", "推动左摇杆或按 WASD，练习移动。游戏中也可以在活动区内直接走动。"),
+        CONTROLLER_ROTATE("用手柄或键盘旋转切面", "左右推动右摇杆或按 Q / E，练习旋转切面。");
+
+        val controllerPractice get() = this == CONTROLLER_WALK || this == CONTROLLER_ROTATE
     }
 
     var step = Step.SUMMON
         private set
     private var travel = 0.0
+
+    val title: String
+        get() = when (step) {
+            Step.CONTROLLER_WALK -> "1 / 2  ${step.title}"
+            Step.CONTROLLER_ROTATE -> "2 / 2  ${step.title}"
+            else -> "${step.ordinal + 1} / ${Step.CHOICE.ordinal + 1}  ${step.title}"
+        }
+
+    fun begin(controller: Boolean) {
+        step = if (controller) Step.CONTROLLER_WALK else Step.SUMMON
+        travel = 0.0
+    }
+
+    /** Returns true when the current controller exercise has been practiced. */
+    fun apply(frame: InputFrame): Boolean = when (step) {
+        Step.CONTROLLER_WALK -> {
+            travel += hypot(frame.moveRightMeters, frame.moveForwardMeters)
+            if (travel >= .05) {
+                step = Step.CONTROLLER_ROTATE
+                travel = 0.0
+                true
+            } else false
+        }
+        Step.CONTROLLER_ROTATE -> {
+            travel += abs(frame.thetaRadians)
+            travel >= Math.toRadians(6.0)
+        }
+        else -> false
+    }
 
     fun apply(frame: VrHandControls.Frame): Boolean {
         val passed = when (step) {
@@ -37,7 +72,7 @@ internal class HandSetup {
                 travel += frame.rotation.deltaRadians
                 abs(travel) >= Math.toRadians(12.0)
             }
-            Step.CHOICE -> false
+            Step.CHOICE, Step.CONTROLLER_WALK, Step.CONTROLLER_ROTATE -> false
         }
         if (passed) {
             step = Step.entries[step.ordinal + 1]
@@ -48,6 +83,10 @@ internal class HandSetup {
 
     companion object {
         const val CONTROLLER_MODE = "CONTROLLER"
+
+        fun maySkip(previousLaunch: Boolean, returning: Boolean, storedMode: Any?): Boolean =
+            previousLaunch || returning || storedMode == CONTROLLER_MODE ||
+                HandInteractionMode.entries.any { it.name == storedMode }
 
         fun startingMode(stored: Any?): HandInteractionMode? = when (stored) {
             CONTROLLER_MODE -> null
@@ -74,11 +113,16 @@ internal class HandSetup {
         ))
         val settings = choices
 
-        fun layout(step: Step) = when (step) {
-            Step.SUMMON -> start
-            Step.PINCH, Step.POKE, Step.DWELL -> practice
-            Step.CLOSE, Step.PULL, Step.ROTATE -> instruction
-            Step.CHOICE -> choices
+        private val layouts = Step.entries.associateWith { step ->
+            when (step) {
+                Step.SUMMON -> start
+                Step.PINCH, Step.POKE, Step.DWELL, Step.CONTROLLER_WALK, Step.CONTROLLER_ROTATE -> practice
+                Step.CLOSE, Step.PULL, Step.ROTATE -> instruction
+                Step.CHOICE -> choices
+            }
+        }
+        private val requiredLayouts = layouts.mapValues { (_, layout) ->
+            layout.copy(buttons = layout.buttons.filterNot { it.action == PalmAction.BACK })
         }
 
         fun selection(action: PalmAction) = when (action) {
@@ -94,6 +138,8 @@ internal class HandSetup {
             HandInteractionMode.DWELL -> "悬停选择"
         }
     }
+
+    fun layout(): PalmPanelSpec = (if (canSkip) layouts else requiredLayouts).getValue(step)
 }
 
 internal val HandInteractionMode?.panelHint: String

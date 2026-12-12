@@ -12,7 +12,8 @@ class OpenXrActivity : NativeActivity() {
     private lateinit var bridge: VrGameBridge
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        bridge = VrGameBridge(this, savedInstanceState?.getBoolean(STARTUP_PLAYED) == true)
+        val guideSkippable = savedInstanceState?.takeIf { it.containsKey(GUIDE_SKIPPABLE) }?.getBoolean(GUIDE_SKIPPABLE)
+        bridge = VrGameBridge(this, savedInstanceState?.getBoolean(STARTUP_PLAYED) == true, guideSkippable)
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         if (checkSelfPermission(PICO_HAND_TRACKING) != PackageManager.PERMISSION_GRANTED &&
@@ -63,10 +64,12 @@ class OpenXrActivity : NativeActivity() {
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putBoolean(STARTUP_PLAYED, bridge.startupPlayed)
+        outState.putBoolean(GUIDE_SKIPPABLE, bridge.startupGuideSkippable)
     }
 
     private companion object {
         const val PICO_HAND_TRACKING = "com.picovr.permission.HAND_TRACKING"
         const val STARTUP_PLAYED = "music_startup_played"
+        const val GUIDE_SKIPPABLE = "startup_guide_skippable"
     }
 }

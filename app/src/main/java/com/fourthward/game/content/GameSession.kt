@@ -126,7 +126,7 @@ class GameSession {
             PalmAction.PREVIOUS_GROUP, PalmAction.NEXT_GROUP, PalmAction.TOGGLE_THEME,
             PalmAction.DRAW_AREA, PalmAction.CONFIRM_AREA, PalmAction.HAND_SETTINGS,
             PalmAction.SELECT_PINCH, PalmAction.SELECT_POKE, PalmAction.SELECT_DWELL,
-            PalmAction.SELECT_CONTROLLER -> return // Native OpenXR menu only.
+            PalmAction.SELECT_CONTROLLER, PalmAction.SHOW_TUTORIAL -> return // Native OpenXR menu only.
         }
         publish()
         requestRender()

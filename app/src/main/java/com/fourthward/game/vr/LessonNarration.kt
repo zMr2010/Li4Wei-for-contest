@@ -32,7 +32,7 @@ class LessonNarration(context: Context, private val onSpeaking: (Boolean) -> Uni
     private var prepared = false
     private var audioAllowed = false
 
-    fun play(stepId: String) {
+    fun play(stepId: String, guidance: Boolean = false) {
         if (closed.get()) return
         val ticket = generation.incrementAndGet()
         onMain {
@@ -67,7 +67,8 @@ class LessonNarration(context: Context, private val onSpeaking: (Boolean) -> Uni
                     }
                     true
                 }
-                appContext.assets.openFd("narration/$stepId.m4a").use { asset ->
+                val folder = if (guidance) "guidance" else "narration"
+                appContext.assets.openFd("$folder/$stepId.m4a").use { asset ->
                     next.setDataSource(asset.fileDescriptor, asset.startOffset, asset.length)
                 }
                 next.prepareAsync()

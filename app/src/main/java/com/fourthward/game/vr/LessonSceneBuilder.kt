@@ -39,7 +39,7 @@ object LessonSceneBuilder {
     internal const val GEOMETRY_SCALE = 0.18
     internal const val MOTION_SCALE = 0.13
 
-    fun build(snapshot: LessonSnapshot, anchorPose: VrPose): FloatArray {
+    fun build(snapshot: LessonSnapshot, anchorPose: VrPose, sandboxGoalColorArgb: Int? = null): FloatArray {
         if (snapshot.motionTopic != null) return buildMotion(snapshot, anchorPose)
         if (snapshot.geometryTopic != null) return buildGeometry(snapshot, anchorPose)
         val mesh = LessonMesh { point ->
@@ -118,14 +118,31 @@ object LessonSceneBuilder {
 
         // Full target is visible to the external observer as a dim wire marker. Its visible
         // circular section shrinks continuously and vanishes when this plane misses it.
-        mesh.wireOctahedron(snapshot.goal, .061, if (snapshot.goalReached) SUCCESS else GOAL_VOLUME)
         val targetRadius = .045
         val distance = (snapshot.goal - snapshot.planeOrigin).dot(normal)
-        if (abs(distance) <= targetRadius) {
-            val radius = kotlin.math.sqrt(max(0.0, targetRadius * targetRadius - distance * distance))
-            val center = snapshot.goal - normal * distance
-            mesh.disc(center, right, up, radius, if (snapshot.goalReached) SUCCESS else GOAL)
-            mesh.ring(center, right, up, radius + .009, .004, if (snapshot.goalReached) SUCCESS else GOAL)
+        if (sandboxGoalColorArgb != null) {
+            val targetColor = LessonColor(sandboxGoalColorArgb)
+            val visible = abs(distance) <= targetRadius
+            val flag = if (visible) snapshot.goal - normal * distance else snapshot.goal
+            val flagRight = if (visible) right else Vec3(1.0, 0.0, 0.0)
+            val strength = when {
+                snapshot.goalReached -> 1.0
+                visible -> .82
+                else -> .15
+            }
+            val poleTop = flag + up * .136
+            mesh.line(flag, poleTop, .006, targetColor.shade(strength))
+            mesh.face(listOf(poleTop, poleTop + flagRight * .093 - up * .028,
+                poleTop - up * .059), targetColor.shade(strength))
+            mesh.octahedron(flag, if (snapshot.goalReached) .039 else .022, targetColor.shade(strength))
+        } else {
+            mesh.wireOctahedron(snapshot.goal, .061, if (snapshot.goalReached) SUCCESS else GOAL_VOLUME)
+            if (abs(distance) <= targetRadius) {
+                val radius = kotlin.math.sqrt(max(0.0, targetRadius * targetRadius - distance * distance))
+                val center = snapshot.goal - normal * distance
+                mesh.disc(center, right, up, radius, if (snapshot.goalReached) SUCCESS else GOAL)
+                mesh.ring(center, right, up, radius + .009, .004, if (snapshot.goalReached) SUCCESS else GOAL)
+            }
         }
 
         // A flat person, with all silhouette vertices on the observed plane. Moving the viewer
@@ -133,12 +150,13 @@ object LessonSceneBuilder {
         val actor = snapshot.character
         fun person(x: Double, y: Double) = actor + right * x + up * y
         val actorColor = if (snapshot.blocked) BLOCKED else CHARACTER
+        val swing = snapshot.walkSwing
         mesh.disc(person(0.0, .068), right, up, .026, actorColor)
         mesh.face(listOf(person(-.027, .027), person(.027, .027), person(.020, -.035), person(-.020, -.035)), actorColor)
-        mesh.flatLine(person(-.022, .010), person(-.055, -.018), .012, normal, actorColor)
-        mesh.flatLine(person(.022, .010), person(.055, -.018), .012, normal, actorColor)
-        mesh.flatLine(person(-.012, -.030), person(-.035, -.084), .014, normal, actorColor)
-        mesh.flatLine(person(.012, -.030), person(.035, -.084), .014, normal, actorColor)
+        mesh.flatLine(person(-.022, .010), person(-.055 - swing * .021, -.018), .012, normal, actorColor)
+        mesh.flatLine(person(.022, .010), person(.055 + swing * .021, -.018), .012, normal, actorColor)
+        mesh.flatLine(person(-.012, -.030), person(-.035 + swing * .039, -.084 + max(0.0, swing) * .023), .014, normal, actorColor)
+        mesh.flatLine(person(.012, -.030), person(.035 - swing * .039, -.084 + max(0.0, -swing) * .023), .014, normal, actorColor)
         if (snapshot.blocked) {
             val center = actor + right * .065
             mesh.flatLine(center + right * -.012 + up * -.016, center + right * .012 + up * .016, .004, normal, BLOCKED)

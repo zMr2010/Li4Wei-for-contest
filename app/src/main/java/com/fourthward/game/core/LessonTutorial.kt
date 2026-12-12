@@ -3,6 +3,7 @@ package com.fourthward.game.core
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
+import kotlin.math.min
 import kotlin.math.sin
 
 /** A real 3D box in the miniature 2D-in-3D analogy, in model-local coordinates. */
@@ -80,10 +81,33 @@ data class LessonSnapshot(
     val geometryTopic: GeometryTopic? = null,
     val motionTopic: MotionTopic? = null,
     val motionTimeSeconds: Double = 0.0,
+    val walkSwing: Double = 0.0,
 ) {
     val planeRight: Vec3 get() = Vec3(cos(angleRadians), 0.0, sin(angleRadians))
     val planeNormal: Vec3 get() = Vec3(-sin(angleRadians), 0.0, cos(angleRadians))
     val goalInPlane: Boolean get() = abs((goal - planeOrigin).dot(planeNormal)) <= 0.045
+}
+
+private fun LessonStep.snapshot(definition: LessonDefinition, progress: Double, animateWalk: Boolean = false): LessonSnapshot {
+    val eased = progress * progress * (3.0 - 2.0 * progress)
+    val displacement = to.character - from.character
+    val character = if (progress == 1.0) to.character else from.character + displacement * eased
+    val angle = if (progress == 1.0) to.angleRadians else from.angleRadians + (to.angleRadians - from.angleRadians) * eased
+    val path = pathBefore.toMutableList()
+    val walking = displacement.lengthSquared() > 1e-12
+    if (walking) {
+        if (path.lastOrNull() != from.character) path += from.character
+        if ((character - from.character).lengthSquared() > 1e-12) path += character
+    }
+    val swing = if (animateWalk && walking) {
+        val envelope = min(progress, 1.0 - progress).times(8.0).coerceAtMost(1.0)
+        sin(eased * displacement.length() * 46.0) * envelope
+    } else 0.0
+    // The origin slides within the same plane while walking, so its normal offset is fixed.
+    return LessonSnapshot(character, definition.goal, character, angle, definition.walls,
+        path, blockedAtEnd && progress == 1.0, goalReachedAtEnd && progress == 1.0,
+        definition.geometryTopic, definition.motionTopic,
+        fromMotionSeconds + (toMotionSeconds - fromMotionSeconds) * eased, swing)
 }
 
 /** No timer starts the next step or enters the game. The caller explicitly handles the final button. */
@@ -100,23 +124,7 @@ class LessonPlayer(val levelIndex: Int) {
     val progress: Double get() = if (currentStep.durationSeconds <= 0.0) 1.0
         else (elapsedSeconds / currentStep.durationSeconds).coerceIn(0.0, 1.0)
 
-    val scene: LessonSnapshot get() {
-        val step = currentStep
-        val t = progress
-        val eased = t * t * (3.0 - 2.0 * t)
-        val character = step.from.character + (step.to.character - step.from.character) * eased
-        val angle = step.from.angleRadians + (step.to.angleRadians - step.from.angleRadians) * eased
-        val path = step.pathBefore.toMutableList()
-        if ((step.to.character - step.from.character).lengthSquared() > 1e-12) {
-            if (path.lastOrNull() != step.from.character) path += step.from.character
-            if ((character - step.from.character).lengthSquared() > 1e-12) path += character
-        }
-        // This point may slide within the same plane while walking. Its normal offset is fixed.
-        return LessonSnapshot(character, definition.goal, character, angle, definition.walls,
-            path, step.blockedAtEnd && !isAnimating, step.goalReachedAtEnd && !isAnimating,
-            definition.geometryTopic, definition.motionTopic,
-            step.fromMotionSeconds + (step.toMotionSeconds - step.fromMotionSeconds) * eased)
-    }
+    val scene: LessonSnapshot get() = currentStep.snapshot(definition, progress)
 
     fun tick(deltaSeconds: Double, active: Boolean = true): Boolean {
         if (!active || !deltaSeconds.isFinite() || deltaSeconds <= 0.0 || !isAnimating) return false
@@ -142,6 +150,44 @@ class LessonPlayer(val levelIndex: Int) {
 
     fun replay() { elapsedSeconds = 0.0; revision++ }
     fun restart() { stepIndex = 0; elapsedSeconds = 0.0; revision++ }
+}
+
+/** Plays the authored movement and rotation in sequence, with a short look at both ends. */
+internal class LessonLoop(private val definition: LessonDefinition) {
+    private val segments = definition.steps.filter { it.durationSeconds > 0.0 }
+    val durationSeconds = OPENING_SECONDS + segments.sumOf { it.loopDuration } + ENDING_SECONDS
+    private var elapsed = 0.0
+
+    init { require(segments.isNotEmpty()) }
+
+    val scene: LessonSnapshot get() {
+        var remaining = elapsed - OPENING_SECONDS
+        if (remaining < 0.0) return segments.first().snapshot(definition, 0.0)
+        for (segment in segments) {
+            if (remaining <= segment.loopDuration) {
+                val progress = (remaining / segment.durationSeconds).coerceAtMost(1.0)
+                return segment.snapshot(definition, progress, animateWalk = true)
+            }
+            remaining -= segment.loopDuration
+        }
+        return segments.last().snapshot(definition, 1.0)
+    }
+
+    fun tick(deltaSeconds: Double, active: Boolean): Boolean {
+        if (!active || deltaSeconds <= 0.0 || !deltaSeconds.isFinite()) return false
+        val next = (elapsed + deltaSeconds % durationSeconds) % durationSeconds
+        if (next == elapsed) return false
+        elapsed = next
+        return true
+    }
+
+    private val LessonStep.loopDuration: Double get() = durationSeconds + if (blockedAtEnd) BLOCKED_SECONDS else 0.0
+
+    private companion object {
+        const val OPENING_SECONDS = .75
+        const val ENDING_SECONDS = 1.15
+        const val BLOCKED_SECONDS = .32
+    }
 }
 
 /** Canonical Chinese scripts. Audio assets are named after these stable step IDs. */

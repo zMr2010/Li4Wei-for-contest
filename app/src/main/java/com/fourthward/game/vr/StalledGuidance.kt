@@ -13,66 +13,120 @@ internal class StalledGuidance {
     private var checkpointCount = -1
     private var observation = -1
     private var route = emptyList<Vec4>()
+    private var region: Region? = null
+    private var lastMovement: Vec4? = null
     private var elapsed = 0.0
-    private var sampleIn = 0.0
+    private var sampleAge = 0.0
+    private var idle = 0.0
+    private var travel = 0.0
     private var bestRemaining = Double.POSITIVE_INFINITY
     private var cue: GuidanceCue? = null
-    private val stalled get() = elapsed >= 180.0
-    val reveal get() = ((elapsed - 180.0) / 2.0).coerceIn(0.0, 1.0)
+    private var assistanceAge: Double? = null
+    private var rotationHintGiven = false
+    var rotationHintStarted = false; private set
+    val reveal get() = ((assistanceAge ?: 0.0) / .75).coerceIn(0.0, 1.0)
 
     fun reset() { checkpointCount = -1 }
 
     fun update(game: FourthwardGame, dt: Double, active: Boolean): GuidanceCue? {
+        rotationHintStarted = false
         if (game.completed) return null
+        val feet = game.playerFootWorld()
         val reached = game.completedCheckpointIds
         if (checkpointCount != reached.size || observation != game.observationStep) {
             checkpointCount = reached.size
             observation = game.observationStep
             route = routeFor(game, reached)
-            elapsed = 0.0
-            sampleIn = 0.0
             bestRemaining = Double.POSITIVE_INFINITY
-            cue = null
+            beginRegion(feet)
         }
-        if (!active) return null
-        elapsed += dt
-        sampleIn -= dt
-        if (sampleIn > 0.0) return cue
-        sampleIn = .20
+        if (!active) {
+            // Do not interpret a pose change while a menu or tracking pause is active as pacing.
+            lastMovement = null
+            sampleAge = 0.0
+            return null
+        }
+        assistanceAge = assistanceAge?.plus(dt)
+        sampleAge += dt
+        if (sampleAge < SAMPLE_SECONDS && lastMovement != null) return cue
+        val sampledSeconds = sampleAge
+        sampleAge = 0.0
+
+        val currentRegion = checkNotNull(region)
+        if (assistanceAge != null) {
+            if (currentRegion.distanceOutside(feet) > ESCAPE_MARGIN) beginRegion(feet)
+        } else {
+            val expanded = currentRegion.including(feet)
+            if (expanded.span > REGION_SPAN) beginRegion(feet) else region = expanded
+        }
 
         val geometry = game.level.geometryTopic
-        val feet = game.playerFootWorld()
-        if (geometry != null) {
+        cue = if (geometry != null) {
             val degrees = GeometryExhibits.observations(geometry)[observation].angleDegrees
             val error = Math.IEEEremainder(Math.toRadians(degrees) - game.frame.angleRadians, 2 * PI)
-            progress(abs(error), Math.toRadians(12.0))
-            cue = if (stalled && abs(error) > Math.toRadians(5.0)) GuidanceCue.Turn(sign(error)) else null
+            trackWandering(feet, sampledSeconds, abs(error), Math.toRadians(12.0))
+            if (assistanceAge != null && abs(error) > Math.toRadians(5.0)) GuidanceCue.Turn(sign(error)) else null
         } else if (game.level.motionTopic != null) {
             // Recover the original observation plane even after translating in the hidden Y dimension.
             val normal = SliceFrame(game.level.startAngleRadians).normal
             val offset = (feet - game.level.start).dot(normal)
             val error = Math.IEEEremainder(game.level.startAngleRadians - game.frame.angleRadians, PI)
-            progress(abs(offset) + abs(error), .35)
-            cue = when {
-                !stalled -> null
+            trackWandering(feet, sampledSeconds, abs(offset) + abs(error), .35)
+            when {
+                assistanceAge == null -> null
                 abs(offset) > .10 -> towards(game, normal * -offset)
                 abs(error) > .035 -> GuidanceCue.Turn(sign(error))
                 else -> null // The active observation will advance on the next passage.
             }
         } else {
             val next = routeStep(feet)
-            progress(next.remaining, .45)
-            cue = if (stalled) towards(game, next.target - feet) else null
+            trackWandering(feet, sampledSeconds, next.remaining, .45)
+            if (assistanceAge != null) towards(game, next.target - feet) else null
+        }
+        if (cue is GuidanceCue.Turn && !rotationHintGiven) {
+            rotationHintStarted = true
+            rotationHintGiven = true
         }
         return cue
     }
 
-    private fun progress(remaining: Double, step: Double) {
-        // Pacing over the same patch cannot postpone the hint. Once revealed, the trail
-        // stays available until the next objective, so following it doesn't erase it.
-        if (remaining < bestRemaining - step) {
+    private fun beginRegion(feet: Vec4) {
+        region = Region(feet)
+        lastMovement = feet
+        elapsed = 0.0
+        idle = 0.0
+        travel = 0.0
+        cue = null
+        assistanceAge = null
+        rotationHintGiven = false
+    }
+
+    private fun trackWandering(feet: Vec4, dt: Double, remaining: Double, progressStep: Double) {
+        if (remaining < bestRemaining - progressStep) {
             bestRemaining = remaining
-            if (!stalled) elapsed = 0.0
+            if (assistanceAge == null) beginRegion(feet)
+        }
+        if (assistanceAge != null) return
+
+        val distance = (feet - (lastMovement ?: feet)).length()
+        if (distance >= .04) {
+            travel += distance
+            lastMovement = feet
+            idle = 0.0
+        } else {
+            if (lastMovement == null) lastMovement = feet
+            idle += dt
+        }
+        if (idle > IDLE_RESET_SECONDS) {
+            beginRegion(feet)
+            return
+        }
+        if (travel > 0 && idle < IDLE_GRACE_SECONDS) elapsed += dt
+
+        val local = checkNotNull(region)
+        val revisitedDistance = travel - (feet - local.start).length()
+        if (elapsed >= WANDER_SECONDS - 1e-6 && local.span >= .45 && revisitedDistance >= 1.25) {
+            assistanceAge = dt
         }
     }
 
@@ -87,7 +141,7 @@ internal class StalledGuidance {
         val near = projected * (min(1.45, length) / length)
         val feet = game.frame.local(game.playerFootWorld())
         val head = game.trackedHead
-        val solids = game.sections().filter { it.source.solid }
+        val solids = game.renderSections().filter { it.source.solid }
         val height = max(game.playerHeight, head.y - feet.y + game.playerHeadRadius)
         val eyeBase = head - Vec3(0.0, game.playerHeadRadius, 0.0)
         // Stop the strokes before a closed moving gate or a wall. No mutation or trial motion.
@@ -103,6 +157,22 @@ internal class StalledGuidance {
     }
 
     private data class Step(val target: Vec4, val remaining: Double)
+
+    /** Bounds remain fixed while a hint is visible so walking out clears it. */
+    private data class Region(val start: Vec4, val low: Vec4 = start, val high: Vec4 = start) {
+        val span get() = (high - low).length()
+
+        fun including(feet: Vec4) = copy(
+            low = Vec4(min(low.x, feet.x), min(low.y, feet.y), min(low.z, feet.z), min(low.w, feet.w)),
+            high = Vec4(max(high.x, feet.x), max(high.y, feet.y), max(high.z, feet.z), max(high.w, feet.w)),
+        )
+
+        fun distanceOutside(feet: Vec4): Double {
+            val nearest = Vec4(feet.x.coerceIn(low.x, high.x), feet.y.coerceIn(low.y, high.y),
+                feet.z.coerceIn(low.z, high.z), feet.w.coerceIn(low.w, high.w))
+            return (feet - nearest).length()
+        }
+    }
 
     private fun routeStep(feet: Vec4): Step {
         var best = Double.POSITIVE_INFINITY
@@ -150,5 +220,14 @@ internal class StalledGuidance {
             else -> emptyList()
         }
         return listOf(from) + bends + target
+    }
+
+    private companion object {
+        const val SAMPLE_SECONDS = .20
+        const val WANDER_SECONDS = 45.0
+        const val REGION_SPAN = 3.2
+        const val ESCAPE_MARGIN = .65
+        const val IDLE_GRACE_SECONDS = 2.0
+        const val IDLE_RESET_SECONDS = 8.0
     }
 }

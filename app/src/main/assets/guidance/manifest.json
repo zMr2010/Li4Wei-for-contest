@@ -1,0 +1,139 @@
+{
+  "schemaVersion": 1,
+  "language": "zh-CN",
+  "engine": "mlx-audio",
+  "model": "mlx-community/Qwen3-TTS-12Hz-0.6B-Base-8bit",
+  "reference": {
+    "file": "narration/l3_blocked.m4a",
+    "sha256": "e1e202fdf40d387dc5530fa6649eb2fcecabb75c463eee828ea3eed6d24b97ff"
+  },
+  "encoding": {
+    "codec": "AAC-LC",
+    "nominalBitrateKbps": 128,
+    "channels": 1,
+    "sampleRateHz": 44100
+  },
+  "clips": [
+    {
+      "clip": "guide_walk_flag",
+      "file": "guide_walk_flag.m4a",
+      "durationSeconds": 8.6,
+      "sha256": "a13fdfce28c6c87f438f81017cf736efea3a60261fa55562d591a9e0e7af8016",
+      "text": "你面前的就是我们要找的目标。直接走过去，或者用手把它拉过来。手向前抓握，然后收回，就是拉的动作。",
+      "textSha256": "f85b5d1b01a43470b8ae0154125f7384afb2ea18817ca86d3aa9c40ee878abfe"
+    },
+    {
+      "clip": "guide_turn_search",
+      "file": "guide_turn_search.m4a",
+      "durationSeconds": 7.7,
+      "sha256": "68c7bca6711a04a90dfd64a7302833e9a580e179f9d8cbe36328c1a1ae426fdd",
+      "text": "看不见旗子了吧？我教你怎么四维旋转。掌心向前，手臂向前直伸，尝试左右移动你的手。",
+      "textSha256": "e532b582ab965dff151f3ab574937de3f8298a1b3d4e182c7a272a5ff0d80704"
+    },
+    {
+      "clip": "guide_turn_palm",
+      "file": "guide_turn_palm.m4a",
+      "durationSeconds": 2.3,
+      "sha256": "91e0fae55a2521a62108a168b453131a9f3cf670b94e8e64e52fa0866aa3f7d2",
+      "text": "你的掌心方向不对，是向前。",
+      "textSha256": "846e9fb0d6f5ca2622be1e651658caad213e4cfde4f5474fc5ab40fc1391da98"
+    },
+    {
+      "clip": "guide_turn_overshot",
+      "file": "guide_turn_overshot.m4a",
+      "durationSeconds": 2.08,
+      "sha256": "89e56cc9b02808f8d2c4a834b1a70329d89632a659a4bf71b4d70d1672561628",
+      "text": "转过头了，往回转一点。",
+      "textSha256": "8a5a75d7133866125d43162030012a480d85d1d09bceed941c188fcdf001f09d"
+    },
+    {
+      "clip": "guide_turn_approach",
+      "file": "guide_turn_approach.m4a",
+      "durationSeconds": 1.89,
+      "sha256": "d6a7459e4117acd4f6575a793c02d3ceb5683a766dbd1863a22768c334f63843",
+      "text": "对，走过去就可以了。",
+      "textSha256": "09c895a8c7142d3f859b1aaf5b72efe69bc84a9cfc23f74a5b58642bb028d512"
+    },
+    {
+      "clip": "guide_wall_front",
+      "file": "guide_wall_front.m4a",
+      "durationSeconds": 2.85,
+      "sha256": "22cdd4744e6527fff001c6ad633707df48f5351a943304ac54434855a80287e2",
+      "text": "这么高的墙，两边走走看看能不能过去。",
+      "textSha256": "c62d592544acd102e930e63bcfc79ccb56621125185a4a48d0e47e9373728dbb"
+    },
+    {
+      "clip": "guide_wall_side",
+      "file": "guide_wall_side.m4a",
+      "durationSeconds": 3.65,
+      "sha256": "eb054e83b74343ce0a08baa09856d3d4dbb957c50f8f85ee6240b0129a680548",
+      "text": "坏了……这下旗子好像是在这个大盒子里面。",
+      "textSha256": "4043e72080f23e1f463ab7ead1db271219166f5a66f9085d3003601453623c70"
+    },
+    {
+      "clip": "guide_wall_rotate",
+      "file": "guide_wall_rotate.m4a",
+      "durationSeconds": 2.28,
+      "sha256": "99fde86cac3bad5c5235d0e9c396a4ca049570f905b8e5411169deed10cbdbd7",
+      "text": "对，看来你掌握得很不错。",
+      "textSha256": "426c097683ff20cf1682efccbed0e241fec1cdce0f14ba9fcd280b0cdb764ce0"
+    },
+    {
+      "clip": "guide_wall_sandbox",
+      "file": "guide_wall_sandbox.m4a",
+      "durationSeconds": 3.53,
+      "sha256": "1233d214575d3f323d034a6e0ee52dfd5e15cef441ec7f5d9b5ff02926a22e7a",
+      "text": "你可以看看视线下方的教程，这也许对你有帮助。",
+      "textSha256": "49e1369946a9ea15a81e0b6d3237031eb14ce1f0fce2bdf8e2b8abdf11ebfa27"
+    },
+    {
+      "clip": "guide_wall_flag",
+      "file": "guide_wall_flag.m4a",
+      "durationSeconds": 5.31,
+      "sha256": "9d37bb6094d08d0f881da80a9b66140518d38c9efab4aa3751f81d60dcaa79cb",
+      "text": "完美，你看来已经熟练掌握了如何探索四维空间。我们就靠你了！",
+      "textSha256": "c8cd97260f15f87a23df57458a75f3f2e1d287b5f2a2aa3153688e3c133bb72c"
+    },
+    {
+      "clip": "guide_sphere_start",
+      "file": "guide_sphere_start.m4a",
+      "durationSeconds": 7.8,
+      "sha256": "577b141c0138b817a98b9886c5a8d3a8f061b6572de5f97d9ba102a091ace229",
+      "text": "看看眼前的小球。转到四十五度，看看它会变多大，再转到一百三十五度，观察它什么时候消失。",
+      "textSha256": "281b728faf4e59e8de46f81415adcab82cc4dd5546fd7c940ba478fb02a373cf"
+    },
+    {
+      "clip": "guide_cube_start",
+      "file": "guide_cube_start.m4a",
+      "durationSeconds": 6.95,
+      "sha256": "34ee2f2590c5b2d44854f53756a6111cdb852122c48824199ea661ecb9352588",
+      "text": "先看眼前的正方形截面，再转到四十五度和九十度。留意宽度怎么变，哪些边长一直没变。",
+      "textSha256": "a89ee5095b755829c251ef1bb2d0c0e8195155c52b4fb531df2379bec32308ed"
+    },
+    {
+      "clip": "guide_compare_start",
+      "file": "guide_compare_start.m4a",
+      "durationSeconds": 7.7,
+      "sha256": "c476977b47f4c357ec4699f5eed915d1e7ebc46ff961d069e7d9fe4ed6bb2a50",
+      "text": "看看上下两个物体，现在它们的截面一样。分别转到四十五度和九十度，比较它们沿哪个方向变长或变短。",
+      "textSha256": "72c92754e8548230e61a03df512b4109133e30cb9f5d17458f6fb62fd52b1f27"
+    },
+    {
+      "clip": "guide_observe_stay",
+      "file": "guide_observe_stay.m4a",
+      "durationSeconds": 3.1,
+      "sha256": "6ca3a5b9b2dd4eff31403361779db2f9d8e59dbf6273d9eeace824d76af9099b",
+      "text": "找到了。保持这个角度，仔细看一会儿。",
+      "textSha256": "50d947e360ca5174ec4c949da351ad3facf9d2299fcf908d689bd138bc95a492"
+    },
+    {
+      "clip": "guidance_rotate",
+      "file": "guidance_rotate.m4a",
+      "durationSeconds": 2.34,
+      "sha256": "28f8584cedfd58b06ebd2e7e6acc7ee255bcaad6b61556fa68b50d72cabe4b9a",
+      "text": "试着转动一下切面，看看另一边。",
+      "textSha256": "8f5fa783c42b2551d6df1ff9d3ce90ba2b273f8846118b4f96458c406fb02564"
+    }
+  ],
+  "modelRevision": "50f45ef0047cde7e84c2ef04326acb8ada2436a7"
+}
