@@ -16,7 +16,6 @@ __pycache__/
 # Local SDK, signing, packaging and Vibe Lab upload inputs
 /.planning/
 /docs/sessions/
-/.vibelab/
 /assets/
 /tmp/
 /releases/
@@ -27,3 +26,4 @@ __pycache__/
 *.keystore
 *.p12
 *.mobileprovision
+.vibelab/

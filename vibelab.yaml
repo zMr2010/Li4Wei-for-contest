@@ -1,0 +1,37 @@
+app:
+  id: "7720612094722277411"
+  name: 理四维
+  slogan: 转动三维切片，在四维空间中找到回家的路
+  description: |-
+    【PICO Space Program 参赛作品】
+
+    《理四维》是一款四维空间 VR 解谜游戏。你看到的是四维世界的一张三维截面。转动切片，原先封闭的墙可能露出通路，同一块石头也会呈现不同侧面。
+
+    从认识四维切片开始，穿过灯台与折返门廊，再在「石门」里换个方向推石开路。正式版共 3 章、14 关。支持手势和手柄，进入游戏前可手绘活动区。第二、三章的地图进关即展开，低头可放大查看。游戏按进度解锁，并保存本机进度。
+
+    [获取 PICO 头显安装包](https://github.com/zMr2010/Li4Wei-for-contest/releases/tag/v1.7.0)
+  tags:
+    - vibelab_server_vibe_app_tag_casual_puzzle
+  category: game
+  icon: assets/icon.jpg
+  landscape: assets/landscape.jpg
+  detail_images:
+    - assets/detail-1.jpg
+    - assets/detail-2.jpg
+    - assets/detail-3.jpg
+    - assets/detail-4.jpg
+    - assets/detail-5.jpg
+  videos: []
+version:
+  name: '1.7.0'
+  notes: 恢复手绘活动区。第二、三章地图进关默认展开。第三章保留「石门」，支持按进度解锁并继续游玩。
+build:
+  repo_url: https://github.com/zMr2010/Li4Wei-for-contest
+  repo_visibility: public
+  commit_sha: 3ff6805bb8da55e0aeed693b23e0ae70df7247d5
+  tech_stack: OpenXR
+  ai_tool: Codex CLI
+  ai_model: GPT-6
+  features:
+    - hand_tracking
+    - controller_support

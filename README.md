@@ -6,7 +6,9 @@
 
 [下载正式版 v1.7.0](https://github.com/zMr2010/Li4Wei-for-contest/releases/tag/v1.7.0) · [历史版本](CHANGELOG.md) · [玩法与提示](docs/教学关提示与触发条件.md)
 
-![辨认章实时截面图](docs/images/sphereRead.png)
+参赛提交为 [`3ff6805bb8da55e0aeed693b23e0ae70df7247d5`](https://github.com/zMr2010/Li4Wei-for-contest/commit/3ff6805bb8da55e0aeed693b23e0ae70df7247d5)，标签为 [`v1.7.0`](https://github.com/zMr2010/Li4Wei-for-contest/tree/v1.7.0)。[图标、海报、游戏截图和迭代记录](https://github.com/zMr2010/Li4Wei-for-contest/releases/download/v1.7.0/Li4Wei-v1.7.0-contest.zip)可单独下载。
+
+![折返关地图](docs/images/reading.png)
 
 ## v1.7.0
 
@@ -26,6 +28,8 @@ adb install -r Li4Wei-v1.7.0.apk
 需要 Git LFS、JDK 21、Android SDK Platform 35、Build Tools 35.0.0、NDK 28.2.13676358 与 CMake 3.22.1。配置 `ANDROID_HOME` 或使用 Android Studio 配置本机 SDK。Wrapper 使用 Gradle 8.13。
 
 ```sh
+git clone --branch v1.7.0 https://github.com/zMr2010/Li4Wei-for-contest.git
+cd Li4Wei-for-contest
 git lfs install --local
 git lfs pull
 ./gradlew :quest:testReleaseUnitTest :quest:lintRelease :quest:assembleRelease
