@@ -14,19 +14,19 @@ class FourthwardGame(
     var levelIndex: Int = 0; private set
     val level: TutorialLevel get() = levels[levelIndex]
     val totalLevels: Int get() = levels.size
-    private var animatedWorld: World4? = null
-    val world: World4 get() = animatedWorld ?: level.world
+    private var foldWorld: World4? = null
+    val world: World4 get() = stoneRun?.world ?: foldWorld ?: level.world
     private val catalog by lazy { LevelCatalog(levels) }
     val nextLevelIndex: Int? get() = catalog.nextInRoute(levelIndex)
     val nextLevelUnlocked: Boolean get() = nextLevelIndex?.let(progress::isUnlocked) == true
     val tutorialRouteComplete: Boolean get() = catalog.tutorialIndices.isNotEmpty() &&
         catalog.tutorialIndices.all(progress::isCompleted)
-    var motionTimeSeconds: Double = 0.0; private set
-    var deathCount: Long = 0; private set
-    private var motionObservedSeconds = 0.0
-    private var motionWasVisible = false
-    private var motionVisitedMiddle = false
-    val motionObservationComplete: Boolean get() = level.motionTopic != null && observationStep >= 3
+    var stoneRun: StoneRun? = null
+        private set
+    var foldRun: FoldExploration? = null
+        private set
+    val activeFoldPort: String get() = foldRun?.port.orEmpty()
+    fun foldPort(id: String): String = foldRun?.portAt(id).orEmpty()
     val locomotionLocked: Boolean get() = level.geometryTopic != null
     var frame: SliceFrame = SliceFrame(); private set
     val rotationDegrees: Double get() = Math.toDegrees(frame.angleRadians)
@@ -35,25 +35,13 @@ class FourthwardGame(
     var lastMotionBlocked: Boolean = false; private set
     var physicalContact: Boolean = false; private set
     var observationStep: Int = 0; private set
-    val observationCount: Int get() = if (level.motionTopic != null) 3 else
-        level.geometryTopic?.let { GeometryExhibits.observations(it).size } ?: 0
+    val observationCount: Int get() = level.geometryTopic?.let { GeometryExhibits.observations(it).size } ?: 0
     val observationsComplete: Boolean get() = observationStep >= observationCount
-    val observationInstruction: String? get() = if (level.motionTopic != null) when (observationStep) {
-        0 -> "观察物体进入截面时，最先出现的部分。"
-        1 -> "继续观察，比较截面的大小、位置和形状。"
-        2 -> "看看物体离开时的变化，与刚才的出现过程作比较。"
-        else -> "这一轮运动观察完成，可以继续走动观察。"
-    } else level.geometryTopic?.let {
+    val observationInstruction: String? get() = level.geometryTopic?.let {
         if (observationsComplete) "三个方向观察完成，已通过本关。"
         else GeometryExhibits.observations(it)[observationStep].instruction
     }
-    val observationHint: String? get() = if (level.motionTopic != null) {
-        if (observationsComplete) if (nextLevelUnlocked) "按 N 进入下一课，或按 H 回看并列演示。"
-            else "按 N 查看关卡路线，或按 H 回看并列演示。"
-        else if (abs(sin(frame.angleRadians - level.startAngleRadians)) > .04) "回到起初的切片方向，再比较这轮穿行。"
-        else if (abs(frame.signedDistance(level.start)) > .12) "从起点重新观察，可以再看一次物体完整穿过的过程。"
-        else level.hint
-    } else level.geometryTopic?.let {
+    val observationHint: String? get() = level.geometryTopic?.let {
         when {
             observationsComplete -> if (nextLevelUnlocked) "按 N 进入下一课，或按 T 重新观察本关。"
                 else "本课完成。按 N 返回关卡路线，或按 T 重新观察。"
@@ -65,12 +53,14 @@ class FourthwardGame(
     val completedCheckpointIds: Set<String> get() = checkpointIds.toSet()
     val hasCheckpoint: Boolean get() = checkpointPose != null
     val checkpointTitle: String? get() = checkpointPose?.title
-    val goalReady: Boolean get() = level.expedition?.checkpoints?.all { it.id in checkpointIds } ?: true
+    val goalReady: Boolean get() = foldRun?.let { it.matches(it.puzzle.target) }
+        ?: level.expedition?.checkpoints?.all { it.id in checkpointIds } ?: true
     var hintTier: Int = 0; private set
     var missionRevision: Int = 0; private set
-    val missionInstruction: String? get() = currentMissionStage()?.instruction
-    val missionHint: String? get() = if (hintTier == 0) null else currentMissionStage()?.hints?.get(hintTier - 1)
-    private data class CheckpointPose(val title: String, val feet: Vec4, val angle: Double, val motionTime: Double)
+    val missionInstruction: String? get() = stoneRun?.let { it.contact ?: it.course.arrival } ?: foldRun?.let(FoldGuidance::instruction) ?: currentMissionStage()?.instruction
+    val missionHint: String? get() = stoneRun?.hint(hintTier, playerFootWorld(), frame)
+        ?: currentMissionStage()?.hints?.getOrNull(hintTier - 1)
+    private data class CheckpointPose(val title: String, val feet: Vec4, val angle: Double)
     private var checkpointPose: CheckpointPose? = null
     val playerRadius = 0.22
     val playerHeight = 1.7
@@ -93,96 +83,22 @@ class FourthwardGame(
     fun sections(): List<BoxSection> = world.boxes.mapNotNull { SliceGeometry.sliceBox(it, frame) }
     internal fun renderSections(): List<BoxSection> = sectionsFor(frame).all
     fun visibleSpheres(): List<SphereSection> = world.spheres
-        .filter { (level.geometryTopic == null && level.motionTopic == null) || it.id != level.goal.id }
+        .filter { !locomotionLocked || it.id != level.goal.id }
         .mapNotNull { SliceGeometry.sliceSphere(it, frame) }
 
-    /** Time moves 4D geometry, never the camera. Menus and focus loss freeze this clock. */
-    fun tickWorld(dt: Double, active: Boolean = true): Boolean {
-        if (!active || !dt.isFinite() || dt <= 0.0 || (level.motionTopic == null && level.motionPuzzle == null)) return false
-        val duration = dt.coerceAtMost(.1)
-        val steps = max(1, ceil(duration / .02).toInt())
-        val step = duration / steps
-        var changed = false
-        repeat(steps) {
-            val nextTime = if (level.motionPuzzle != null)
-                MotionPuzzles.advanceTime(level, motionTimeSeconds, step, completedCheckpointIds)
-                else motionTimeSeconds + step
-            if (nextTime <= motionTimeSeconds) return changed
-            val next = animatedWorldAt(nextTime) ?: return changed
-            if (movingHazardsTouchPlayer(world, next)) {
-                die()
-                return true
-            }
-            motionTimeSeconds = nextTime
-            animatedWorld = next
-            changed = true
-            if (level.motionTopic != null) observeMotion(step)
-            checkCompletion()
-        }
-        return changed
+    /** A stone occupies its moving 4D volume. Changing slices never advances the slide. */
+    fun advanceStones(seconds: Double, active: Boolean = true): Boolean {
+        if (!active || completed || stoneRun?.advance(seconds) != true) return false
+        sectionCache = null
+        return true
     }
 
-    private fun animatedWorldAt(time: Double): World4? = when {
-        level.motionTopic != null -> MotionStudies.world(level.motionTopic!!, time)
-        level.motionPuzzle != null -> MotionPuzzles.world(level, time, completedCheckpointIds)
-        else -> null
-    }
-
-    private fun observeMotion(dt: Double) {
-        if (observationsComplete) return
-        val phase = motionTimeSeconds % MotionStudies.passageSeconds / MotionStudies.passageSeconds
-        // Free X/W walking and head motion preserve this plane. Changing the section is
-        // allowed too, but cannot masquerade as the source object's taught motion.
-        val referencePlane = abs(sin(frame.angleRadians - level.startAngleRadians)) <= .04 &&
-            abs(frame.signedDistance(level.start)) <= .12
-        val small: Boolean
-        val central: Boolean
-        if (level.motionTopic == MotionTopic.MOVING_BOX) {
-            val section = renderSections().firstOrNull { it.source.id == "motion-box" }
-            small = section?.vertices?.size == 6
-            central = section?.vertices?.size == 12
-        } else {
-            val section = visibleSpheres().firstOrNull { it.source.id == "motion-sphere" }
-            val ratio = section?.let { it.radius / it.source.radius } ?: 0.0
-            small = ratio in .12.. .85
-            central = ratio >= .93
-        }
-        val matches = referencePlane && when (observationStep) {
-            0 -> phase in .18.. .43 && small
-            1 -> phase in .43.. .57 && central
-            2 -> motionWasVisible && motionVisitedMiddle && phase in .57.. .84 && small
-            else -> false
-        }
-        if (!matches) { motionObservedSeconds = 0.0; return }
-        motionObservedSeconds += dt
-        if (motionObservedSeconds + 1e-9 >= .25) {
-            observationStep++
-            if (observationStep == 1) motionWasVisible = true
-            if (observationStep == 2) motionVisitedMiddle = true
-            motionObservedSeconds = 0.0
-        }
-    }
-
-    private fun movingHazardsTouchPlayer(before: World4, after: World4): Boolean {
-        val hazards = after.boxes.filter { MotionPuzzles.isHazard(level.motionPuzzle, it) }
-        if (hazards.isEmpty()) return false
-        val old = before.boxes.associateBy { it.id }
-        return hazards.any { box ->
-            val previous = old[box.id] ?: box
-            val delta = box.center - previous.center
-            if (delta.lengthSquared() < 1e-20) false else {
-                // All moving solids translate with fixed size/basis. This enclosing sweep
-                // is conservative even when the movement arrives from outside the slice.
-                require(box.basis == previous.basis && box.halfExtents == previous.halfExtents)
-                val swept = box.copy(center = (box.center + previous.center) * .5,
-                    halfExtents = box.halfExtents + Vec4(abs(delta.dot(box.basis[0])) / 2,
-                        abs(delta.dot(box.basis[1])) / 2, abs(delta.dot(box.basis[2])) / 2,
-                        abs(delta.dot(box.basis[3])) / 2))
-                SliceGeometry.sliceCollisionBox(swept, frame)?.let {
-                    occupied(it, feet(trackedHead), trackedHead)
-                } ?: false
-            }
-        }
+    private fun pushAtContact(from: Vec3, to: Vec3): Boolean {
+        val run = stoneRun ?: return false
+        if (completed || !run.contact(frame.world(from), frame.world(to), playerRadius)) return false
+        missionRevision++
+        hintTier = 0
+        return true
     }
 
     /** Observation advances only on deliberate active-frame holds, never rotation substeps. */
@@ -218,16 +134,12 @@ class FourthwardGame(
         repeat(steps) {
             val candidate = frame.rotated(delta / steps, trackedHead)
             val candidateSections = sectionsFor(candidate)
-            val contacts = candidateSections.solids.filter { occupied(it, feet, trackedHead) }
+            val occupied = candidateSections.solids.any { occupied(it, feet, trackedHead) }
             if (candidate.world(feet).z < -1e-9 || candidate.world(trackedHead).z < playerHeadRadius ||
-                contacts.any { !it.isHazard() }) {
+                occupied) {
                 lastMotionBlocked = true
                 checkCompletion()
                 return changed
-            }
-            if (contacts.isNotEmpty()) {
-                die()
-                return true
             }
             frame = candidate
             sectionCache = candidateSections
@@ -255,7 +167,7 @@ class FourthwardGame(
         require(deltaLocal.finite())
         lastMotionBlocked = false
         if (locomotionLocked) return MotionResult(false, false, completed)
-        if (completed && level.motionTopic == null) return MotionResult(false, false, completed)
+        if (completed) return MotionResult(false, false, completed)
         val distance = deltaLocal.length()
         if (distance <= 1e-12) return MotionResult(false, false, completed)
         val steps = max(1, ceil(distance / 0.04).toInt())
@@ -269,18 +181,17 @@ class FourthwardGame(
             val step = requestedStep.copy(y = max(requestedStep.y, minimumY.coerceAtMost(0.0)))
             if (step.y > requestedStep.y + 1e-12) lastMotionBlocked = true
             if (step.lengthSquared() <= 1e-24) break
-            val (hazards, walls) = sectionsFor(frame).collisionGroups
+            val walls = sectionsFor(frame).solids
             if (sweepBlocked(walls, start, start + step) ||
                 headSweepBlocked(walls, trackedHead, trackedHead + step)) {
-                lastMotionBlocked = true; break
+                lastMotionBlocked = !pushAtContact(start, start + step)
+                break
             }
-            if (sweepBlocked(hazards, start, start + step) ||
-                headSweepBlocked(hazards, trackedHead, trackedHead + step)) return die()
             frame = SliceFrame(frame.angleRadians,
                 frame.origin + frame.right * step.x + frame.up * step.y + frame.forward * step.z)
             changed = true
             checkCompletion()
-            if (completed && level.motionTopic == null) break
+            if (completed) break
         }
         return MotionResult(changed, lastMotionBlocked, completed)
     }
@@ -320,7 +231,7 @@ class FourthwardGame(
         val start = feet(trackedHead)
         val delta = localHead - trackedHead
         val horizontal = allowedHorizontalMotion ?: Vec3(delta.x, 0.0, delta.z)
-        val (hazards, walls) = sectionsFor(frame).collisionGroups
+        val walls = sectionsFor(frame).solids
         // Keep the existing horizontal response: contact with a wall must still allow a
         // clear crouch/stand movement instead of scaling away all raw vertical motion.
         val bodyFraction = safePhysicalFraction(horizontal) { fraction ->
@@ -337,11 +248,12 @@ class FourthwardGame(
             }
         }
         val accepted = headDelta * headFraction
-        val endHead = trackedHead + accepted
-        val endFeet = start + accepted.copy(y = 0.0)
-        if (headSweepBlocked(hazards, trackedHead, endHead) || hazards.any {
-                SliceGeometry.intersectsSweptCapsule(it, start, endFeet, playerRadius, startHeight, bodyHeight(endHead))
-            }) return die(localHead)
+        // Use the accepted prefix, not the requested endpoint on the far side of a wall.
+        if (stoneRun != null && bodyFraction < 1.0 && headFraction >= 1.0) {
+            val here = start + horizontal * bodyFraction
+            val contact = start + horizontal * min(1.0, bodyFraction + .003 / max(.003, horizontal.length()))
+            pushAtContact(here, contact)
+        }
         physicalContact = bodyFraction < 1.0 || headFraction < 1.0
         val rejected = delta - accepted
         if (rejected.lengthSquared() > 1e-24) {
@@ -355,12 +267,6 @@ class FourthwardGame(
         return MotionResult(changed, physicalContact, completed)
     }
 
-    private fun die(localHead: Vec3? = null): MotionResult {
-        deathCount++
-        restartLevel(localHead)
-        return MotionResult(true, false, completed)
-    }
-
     /** A lesson may have moved the user freely. Adopt its final raw pose directly instead
      * of treating that displacement as gameplay movement through the previous goal. */
     fun restartLevel(localHead: Vec3? = null) {
@@ -369,6 +275,8 @@ class FourthwardGame(
             trackedHead = localHead
             hasTrackingSample = true
         }
+        foldRun = level.fold?.let(::FoldExploration)
+        stoneRun = level.stone?.let(::StoneRun)
         observationEyeHeight = trackedHead.y
         physicalVerticalCorrection = 0.0
         val startBasis = SliceFrame(level.startAngleRadians)
@@ -379,15 +287,11 @@ class FourthwardGame(
         lastMotionBlocked = false
         observationStep = 0
         observationHoldSeconds = 0.0
-        motionTimeSeconds = 0.0
-        motionObservedSeconds = 0.0
-        motionWasVisible = false
-        motionVisitedMiddle = false
         checkpointIds.clear()
         checkpointPose = null
         hintTier = 0
         missionRevision++
-        animatedWorld = animatedWorldAt(0.0)
+        foldWorld = null
         if (!locomotionLocked) {
             physicalContact = !fitInitialEyeHeight()
             lastMotionBlocked = physicalContact
@@ -411,8 +315,6 @@ class FourthwardGame(
         physicalVerticalCorrection = 0.0
         frame = SliceFrame(basis.angleRadians, checkpoint.feet -
             basis.right * trackedHead.x - basis.forward * trackedHead.z)
-        motionTimeSeconds = checkpoint.motionTime
-        animatedWorld = animatedWorldAt(motionTimeSeconds)
         physicalContact = !fitInitialEyeHeight()
         lastMotionBlocked = physicalContact
         hintTier = 0
@@ -421,10 +323,28 @@ class FourthwardGame(
         return true
     }
 
+    /** A contacted lamp can only close a doorway outside the player's collision radius.
+     * The selected world is shared by mesh generation, continuous movement and room tracking. */
+    fun flipFold(): Boolean {
+        val run = foldRun ?: return false
+        if (completed || !run.flip()) return false
+        foldWorld = FoldWorld.build(run.puzzle, run.bits)
+        sectionCache = null
+        hintTier = 0
+        missionRevision++
+        checkCompletion()
+        return true
+    }
+
     /** Hints are revealed deliberately, one tier at a time for the current objective. */
     fun requestHint(): Boolean {
-        val stage = currentMissionStage() ?: return false
-        if (completed || hintTier >= stage.hints.size) return false
+        if (stoneRun != null && !completed) {
+            hintTier = (hintTier + 1) % 4
+            missionRevision++
+            return true
+        }
+        val hints = currentMissionStage()?.hints ?: return false
+        if (completed || hintTier >= hints.size) return false
         hintTier++
         missionRevision++
         return true
@@ -435,7 +355,7 @@ class FourthwardGame(
         return nextLevelIndex?.let { selectLevel(it) } ?: false
     }
 
-    /** All entry points, including keyboard shortcuts, share the same unlock guard. */
+    /** All entry points share the same unlock guard. */
     fun selectLevel(index: Int): Boolean {
         if (index !in levels.indices || !progress.isUnlocked(index)) return false
         levelIndex = index
@@ -446,11 +366,18 @@ class FourthwardGame(
     private fun checkCompletion() {
         if (completed) return
         checkMissionCheckpoints()
-        val objectiveComplete = if (level.geometryTopic != null || level.motionTopic != null) observationsComplete else
-            goalReady && SliceGeometry.sliceSphere(level.goal, frame) != null &&
+        foldRun?.observe(playerFootWorld(), frame)
+        val objectiveComplete = when {
+            level.geometryTopic != null -> observationsComplete
+            else -> goalReady && SliceGeometry.sliceSphere(level.goal, frame) != null &&
                 (playerFootWorld() - level.goal.center).length() <= level.goal.radius + 1e-9
+        }
         if (objectiveComplete) {
             completed = true
+            foldRun?.let { run ->
+                run.completed = true
+                hintTier = 0
+            }
             if (progress.recordCompletion(levelIndex)) onProgressChanged(progress)
         }
     }
@@ -468,7 +395,7 @@ class FourthwardGame(
             checkpointIds += checkpoint.id
             // Save the reached point rather than the landmark center: it is the point whose
             // movement/collision checks succeeded and does not pull the player through a wall.
-            checkpointPose = CheckpointPose(checkpoint.title, feet, frame.angleRadians, motionTimeSeconds)
+            checkpointPose = CheckpointPose(checkpoint.title, feet, frame.angleRadians)
             hintTier = 0
             missionRevision++
         }
@@ -498,15 +425,18 @@ class FourthwardGame(
     }
 
     /** Keep the collision and render mesh for an unchanged frame and its exact box inputs. */
-    private class SectionCache(val frame: SliceFrame, boxes: List<Box4>, puzzle: MotionPuzzle?) {
+    private class SectionCache(val frame: SliceFrame, boxes: List<Box4>, aligned: Boolean) {
         private val boxes = boxes.toList()
         private val solidByIndex by lazy(LazyThreadSafetyMode.NONE) {
-            this.boxes.map { box -> if (box.solid) SliceGeometry.sliceCollisionBox(box, frame) else null }
+            this.boxes.map { box ->
+                when {
+                    !box.solid -> null
+                    aligned -> FoldSection.slice(box, frame)
+                    else -> SliceGeometry.sliceCollisionBox(box, frame)
+                }
+            }
         }
         val solids by lazy(LazyThreadSafetyMode.NONE) { solidByIndex.filterNotNull() }
-        val collisionGroups by lazy(LazyThreadSafetyMode.NONE) {
-            solids.partition { MotionPuzzles.isHazard(puzzle, it.source) }
-        }
         val all by lazy(LazyThreadSafetyMode.NONE) {
             this.boxes.mapIndexedNotNull { index, box ->
                 if (box.solid) solidByIndex[index] else SliceGeometry.sliceBox(box, frame)
@@ -520,14 +450,17 @@ class FourthwardGame(
     private fun sectionsFor(candidate: SliceFrame): SectionCache {
         val boxes = world.boxes
         sectionCache?.let { if (it.matches(candidate, boxes)) return it }
-        return SectionCache(candidate, boxes, level.motionPuzzle).also {
+        return SectionCache(candidate, boxes, aligned = level.fold != null || level.stone != null).also {
             if (candidate === frame) sectionCache = it
         }
     }
 
-    private fun BoxSection.isHazard(): Boolean = MotionPuzzles.isHazard(level.motionPuzzle, source)
-    private fun sweepBlocked(sections: List<BoxSection>, start: Vec3, end: Vec3): Boolean = sections.any {
-        SliceGeometry.intersectsSweptCapsule(it, start, end, playerRadius, bodyHeight(trackedHead))
+    private fun sweepBlocked(sections: List<BoxSection>, start: Vec3, end: Vec3): Boolean {
+        val run = stoneRun
+        if (run != null && run.blocks(frame.world(start), frame.world(end), playerRadius)) return true
+        return sections.any {
+            SliceGeometry.intersectsSweptCapsule(it, start, end, playerRadius, bodyHeight(trackedHead))
+        }
     }
     private fun headSweepBlocked(sections: List<BoxSection>, start: Vec3, end: Vec3) = sections.any {
         SliceGeometry.intersectsSweptCapsule(it, sphereFeet(start), sphereFeet(end), playerHeadRadius, 2.0 * playerHeadRadius)

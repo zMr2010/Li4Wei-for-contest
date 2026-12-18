@@ -24,6 +24,7 @@ class LevelProgress(
     }
 
     val completedCount: Int get() = cleared.size
+    val allCompleted: Boolean get() = orderedIds.isNotEmpty() && cleared.size == orderedIds.size
 
     /** Copy both on input and output; callers cannot mutate progression behind its guards. */
     val completedIds: Set<String> get() = cleared.toSet()
@@ -43,7 +44,7 @@ class LevelProgress(
             if (levels.isEmpty()) return emptyMap()
             val catalog = LevelCatalog(levels)
             return levels.indices.associate { index ->
-                levels[index].id to catalog.requiredTutorialIndices(index).map { levels[it].id }.toSet()
+                levels[index].id to catalog.prerequisites(index)
             }
         }
 

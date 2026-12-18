@@ -120,12 +120,12 @@ class GameSession {
                 if (game.completed && game.levelIndex + 1 < game.totalLevels) game.nextLevel()
                 else game.restartLevel()
             }
-            PalmAction.LEVEL_LIST, PalmAction.BACK, PalmAction.LEVEL_1,
+            PalmAction.LEVEL_LIST, PalmAction.BACK, PalmAction.HOME, PalmAction.LEVEL_1,
             PalmAction.LEVEL_2, PalmAction.LEVEL_3, PalmAction.LEVEL_4, PalmAction.LEVEL_5, PalmAction.LEVEL_6,
             PalmAction.LEVEL_7, PalmAction.LEVEL_8, PalmAction.LEVEL_9,
             PalmAction.PREVIOUS_GROUP, PalmAction.NEXT_GROUP, PalmAction.TOGGLE_THEME,
-            PalmAction.DRAW_AREA, PalmAction.CONFIRM_AREA, PalmAction.HAND_SETTINGS,
-            PalmAction.SELECT_PINCH, PalmAction.SELECT_POKE, PalmAction.SELECT_DWELL,
+            PalmAction.SETTINGS, PalmAction.CLEAR_USER_DATA, PalmAction.CONFIRM_CLEAR_USER_DATA,
+            PalmAction.DRAW_AREA, PalmAction.CONFIRM_AREA,
             PalmAction.SELECT_CONTROLLER, PalmAction.SHOW_TUTORIAL -> return // Native OpenXR menu only.
         }
         publish()
@@ -135,12 +135,6 @@ class GameSession {
 
     private fun handleCommand(command: InputCommand) {
         when (command) {
-            InputCommand.PREVIOUS_LESSON_STEP, InputCommand.OPEN_LESSON,
-            InputCommand.TOGGLE_LEVEL_LIST, InputCommand.BACK, InputCommand.CHOOSE_LEVEL_1,
-            InputCommand.CHOOSE_LEVEL_2, InputCommand.CHOOSE_LEVEL_3, InputCommand.CHOOSE_LEVEL_4,
-            InputCommand.CHOOSE_LEVEL_5, InputCommand.CHOOSE_LEVEL_6,
-            InputCommand.CHOOSE_LEVEL_7, InputCommand.CHOOSE_LEVEL_8, InputCommand.CHOOSE_LEVEL_9,
-            InputCommand.PREVIOUS_GROUP, InputCommand.NEXT_GROUP, InputCommand.TOGGLE_THEME -> Unit // Retained legacy Spatial host.
             InputCommand.TOGGLE_DEBUG_PANEL -> handPanel.setDebugVisible(!handPanel.debugVisible)
             InputCommand.RESET_ANGLE -> executeAction(PalmAction.RESET_ANGLE)
             InputCommand.TOGGLE_REFERENCE -> executeAction(PalmAction.TOGGLE_REFERENCE)
@@ -155,10 +149,6 @@ class GameSession {
             InputCommand.SELECT_NEXT_CONTROL -> {
                 if (!handPanel.debugVisible) handPanel.setDebugVisible(true)
                 selectedControl = (selectedControl + 1) % PalmPanelLayout.buttons.size
-            }
-            InputCommand.SELECT_PREVIOUS_CONTROL -> {
-                if (!handPanel.debugVisible) handPanel.setDebugVisible(true)
-                selectedControl = (selectedControl + PalmPanelLayout.buttons.size - 1) % PalmPanelLayout.buttons.size
             }
             InputCommand.ACTIVATE_CONTROL -> if (handPanel.visible || handPanel.debugVisible) {
                 clickFeedbackSeconds = 0.18
@@ -257,7 +247,6 @@ class GameSession {
         completed = game.completed,
         distanceMeters = (game.playerFootWorld() - game.level.goal.center).length(),
         blocked = blockedSeconds > 0.0,
-        keyboardMode = true,
     )
 
     private fun tutorialHint(): String {

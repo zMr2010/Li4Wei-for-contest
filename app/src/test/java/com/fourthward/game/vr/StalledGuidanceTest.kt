@@ -80,6 +80,23 @@ class StalledGuidanceTest {
         assertTrue(walk.delta.x > 0 && walk.delta.z < 0)
     }
 
+    @Test fun revisitingTheSameTurnOnlyRestoresTheVisualArc() {
+        val game = game("turn")
+        val guide = StalledGuidance()
+        var calls = 0
+        repeat(3) {
+            game.restartLevel()
+            guide.reset()
+            var cue: GuidanceCue? = null
+            pace(game, 480) {
+                cue = guide.update(game, .1, true)
+                if (guide.rotationHintStarted) calls++
+            }
+            assertTrue(cue is GuidanceCue.Turn)
+        }
+        assertEquals(1, calls)
+    }
+
     @Test fun crossingIntoTheNextCheckpointClearsThePreviousPrompt() {
         val game = game("crossed-portals")
         val guide = StalledGuidance()
@@ -91,18 +108,6 @@ class StalledGuidanceTest {
         assertFalse(game.movePlanar(Vec3(0.0, 0.0, -1.5)).blocked)
         assertEquals(setOf("amber-door"), game.completedCheckpointIds)
         assertNull(guide.update(game, .1, true))
-    }
-
-    @Test fun retryAtTheSameMovingGateRetainsTheWanderingTime() {
-        val game = game("motion-drift")
-        val effects = VrWorldEffects()
-        repeat(20) { effects.frame(game, .1, true, true) }
-        val baseline = effects.frame(game, .1, true, true).size
-        pace(game, 330) { effects.frame(game, .1, true, true) }
-        game.movePlanar(Vec3(0.0, 0.0, -3.0))
-        assertEquals(1L, game.deathCount)
-        pace(game, 150) { effects.frame(game, .1, true, true, sceneRevision = 1L) }
-        assertTrue(effects.frame(game, .1, true, true, sceneRevision = 1L).size > baseline)
     }
 
     @Test fun yellowDotsDescribeAHiddenObjectiveAndClearOnSceneRestart() {

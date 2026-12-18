@@ -14,18 +14,22 @@ class LessonTutorialTest {
         assertEquals(LessonGesture.WALK, steps.getValue("l1_walk").gesture)
         assertEquals(LessonGesture.ROTATE_RIGHT, steps.getValue("l2_rotate").gesture)
         assertEquals(LessonGesture.ROTATE_LEFT, steps.getValue("l3_rotate_parallel").gesture)
-        assertNull(steps.getValue("l10_motion_enter").gesture)
         assertTrue(LessonTutorials.all().all { it.steps.last().gesture != null })
     }
 
-    @Test fun everyLevelHasDistinctNamedNarratedStepsAndAnExplicitReadyStep() {
+    @Test fun narratedTutorialsHaveDistinctNamedStepsAndAnExplicitReadyStep() {
         val lessons = LessonTutorials.all()
-        assertEquals(TutorialLevels.all().count { it.expedition == null }, lessons.size)
+        val levels = TutorialLevels.all()
+        assertEquals(levels.indices.filter { levels[it].isTutorial && levels[it].fold == null && levels[it].stone == null },
+            lessons.map { it.levelIndex })
+        // Borrowed Door teaches in place, without shifting the original narration indices.
+        assertTrue(levels[10].isTutorial)
+        (9..levels.lastIndex).forEach { assertFalse(LessonTutorials.hasLesson(it)) }
         val steps = lessons.flatMap { it.steps }
         assertEquals(16, lessons.take(3).sumOf { it.steps.size })
-        assertEquals(41, steps.size)
+        assertEquals(29, steps.size)
         assertEquals(steps.size, steps.map { it.id }.toSet().size)
-        assertEquals(listOf(0, 1, 2, 3, 4, 5, 9, 10, 11), lessons.map { it.levelIndex })
+        assertEquals(listOf(0, 1, 2, 3, 4, 5), lessons.map { it.levelIndex })
         lessons.forEach { lesson ->
             assertTrue(lesson.steps.any { it.durationSeconds > 0.0 })
             assertTrue(lesson.steps.all { it.title.isNotBlank() && it.narration.isNotBlank() })

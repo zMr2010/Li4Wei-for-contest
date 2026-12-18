@@ -4,28 +4,20 @@ import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
 import android.util.Log
-import android.view.KeyEvent
 import android.view.ViewTreeObserver
 import android.view.Window
-import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.platform.LocalView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.fourthward.game.core.InputControllerState
 import com.fourthward.game.core.InputFrame
-import com.fourthward.game.core.InputKey
 import com.fourthward.game.core.InputState
 import com.pico.spatial.tracking.DataProvider
 import com.pico.spatial.tracking.controller.ControllerTrackingData
@@ -38,9 +30,6 @@ import java.util.concurrent.atomic.AtomicReference
  * Controller Y/B are deliberately unmapped: SDK 6.2.8 reserves them for system Back.
  */
 class SpatialGameInput {
-    /** Sticky for this session so keyboard help does not disappear when the user releases a key. */
-    var keyboardMode: Boolean = false
-        private set
     private val state = InputState()
     private val provider = ControllerTrackingProvider()
     private data class PoseSample(val data: ControllerTrackingData, val atNanos: Long)
@@ -89,7 +78,7 @@ class SpatialGameInput {
             Log.i(TAG, "Controller input start=$result support=${provider.supportState}")
         } catch (error: Exception) {
             stopProvider()
-            Log.w(TAG, "Controller input unavailable; keyboard remains active", error)
+            Log.w(TAG, "Controller input unavailable", error)
         }
     }
 
@@ -123,30 +112,6 @@ class SpatialGameInput {
         return state.frame(deltaSeconds, now)
     }
 
-    /** Return false for unmapped keys so Android/system shortcuts keep their normal behavior. */
-    fun onKeyEvent(event: KeyEvent): Boolean {
-        val key = keyForCode(event.keyCode) ?: return false
-        if (!running) return false
-        if (event.action == KeyEvent.ACTION_DOWN) {
-            keyboardMode = true
-            // A fresh key delivered to the Stage's actual window proves it owns keyboard input.
-            // Native ViewLink windows can forward keys before the host's focus callback arrives.
-            if (!focused && event.repeatCount == 0) {
-                focused = true
-                state.setEnabled(true)
-            }
-        }
-        when (event.action) {
-            KeyEvent.ACTION_DOWN -> state.key(key, true, event.repeatCount > 0, event.isShiftPressed)
-            KeyEvent.ACTION_UP -> state.key(key, false)
-            else -> return false
-        }
-        if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
-            Log.d(TAG, "keyboard=$key focused=$focused")
-        }
-        return true
-    }
-
     private fun stopProvider() {
         // Remove both callbacks, including a partially completed start.
         runCatching { provider.removeControllerActionListener(actionListener) }
@@ -155,23 +120,6 @@ class SpatialGameInput {
         listening = false
         pose.set(null)
         state.controller(null, java.lang.System.nanoTime())
-    }
-
-    private fun keyForCode(code: Int): InputKey? = when (code) {
-        KeyEvent.KEYCODE_W -> InputKey.FORWARD
-        KeyEvent.KEYCODE_S -> InputKey.BACKWARD
-        KeyEvent.KEYCODE_A -> InputKey.LEFT
-        KeyEvent.KEYCODE_D -> InputKey.RIGHT
-        KeyEvent.KEYCODE_Q -> InputKey.ROTATE_LEFT
-        KeyEvent.KEYCODE_E -> InputKey.ROTATE_RIGHT
-        KeyEvent.KEYCODE_M -> InputKey.MENU
-        KeyEvent.KEYCODE_R -> InputKey.RESET
-        KeyEvent.KEYCODE_V -> InputKey.REFERENCE
-        KeyEvent.KEYCODE_T -> InputKey.RESTART
-        KeyEvent.KEYCODE_N -> InputKey.NEXT_LEVEL
-        KeyEvent.KEYCODE_TAB -> InputKey.SELECT
-        KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> InputKey.ACTIVATE
-        else -> null
     }
 
     private companion object { const val TAG = "FourthwardInput" }
@@ -193,9 +141,6 @@ fun StageGameInput(input: SpatialGameInput) {
         val previous = requireNotNull(window.callback) { "Stage host has no Window.Callback" }
         var installed = true
         val callback = object : Window.Callback by previous {
-            override fun dispatchKeyEvent(event: KeyEvent): Boolean =
-                (installed && input.onKeyEvent(event)) || previous.dispatchKeyEvent(event)
-
             override fun onWindowFocusChanged(hasFocus: Boolean) {
                 if (installed) input.setWindowFocused(hasFocus)
                 previous.onWindowFocusChanged(hasFocus)
@@ -224,12 +169,7 @@ fun StageGameInput(input: SpatialGameInput) {
     }
 }
 
-/**
- * Wrap the content of EVERY AttachmentPanel, including the always-visible HUD. PICO creates a
- * separate Sys2996 Android input window for each attachment. Giving each Compose owner a local
- * focus target means whichever window the OS focuses can receive keyboard controls; Entity
- * visibility and palm tracking are irrelevant to routing. This does not steal OS window focus.
- */
+/** Track attachment focus so a system overlay reliably suspends controller input. */
 @Composable
 fun GameInputSurface(
     input: SpatialGameInput,
@@ -237,36 +177,20 @@ fun GameInputSurface(
     content: @Composable BoxScope.() -> Unit,
 ) {
     val view = LocalView.current
-    val requester = remember { FocusRequester() }
     val owner = remember { Any() }
     DisposableEffect(view, input, owner) {
-        var mounted = true
         val observer = view.viewTreeObserver
         val listener = ViewTreeObserver.OnWindowFocusChangeListener { hasFocus ->
             input.setSurfaceFocused(owner, hasFocus)
-            if (hasFocus) view.post { if (mounted) requester.requestFocus() }
         }
         observer.addOnWindowFocusChangeListener(listener)
         input.setSurfaceFocused(owner, view.hasWindowFocus())
         onDispose {
-            mounted = false
             if (observer.isAlive) observer.removeOnWindowFocusChangeListener(listener)
             input.setSurfaceFocused(owner, false)
         }
     }
-    LaunchedEffect(view, requester) {
-        withFrameNanos { }
-        view.requestFocus()
-        requester.requestFocus()
-        Log.i("FourthwardInput", "attachment keyboard receiver attached windowFocus=${view.hasWindowFocus()}")
-    }
-    Box(
-        modifier
-            .onPreviewKeyEvent { input.onKeyEvent(it.nativeKeyEvent) }
-            .focusRequester(requester)
-            .focusable(),
-        content = content,
-    )
+    Box(modifier, content = content)
 }
 
 private fun Context.findActivity(): Activity? {

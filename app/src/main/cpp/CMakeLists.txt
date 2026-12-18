@@ -13,3 +13,25 @@ target_compile_options(fourthward_xr PRIVATE
     $<$<CONFIG:Debug>:-O2>)
 target_link_libraries(fourthward_xr PRIVATE OpenXR::openxr_loader native_app_glue android log EGL GLESv3 jnigraphics)
 target_link_options(fourthward_xr PRIVATE -Wl,-u,ANativeActivity_onCreate)
+
+if(SIXTH_FACE_XR OR LI4WEI_MATERIAL_REVIEW)
+    target_include_directories(fourthward_xr PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/../../../../spatial-film/renderer)
+    if(SIXTH_FACE_XR)
+        target_compile_definitions(fourthward_xr PRIVATE SIXTH_FACE_XR=1)
+        if(SIXTH_INK)
+            target_compile_definitions(fourthward_xr PRIVATE SIXTH_INK=1)
+        endif()
+    else()
+        target_compile_definitions(fourthward_xr PRIVATE LI4WEI_MATERIAL_REVIEW=1)
+    endif()
+endif()
+
+# Only the standalone annotation app is built with access to scene geometry.
+if(LI4WEI_AREA_RECORDER)
+    target_include_directories(fourthward_xr PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../../../../area-recorder/src/main/cpp)
+    target_compile_definitions(fourthward_xr PRIVATE LI4WEI_ROOM_SCAN=1)
+endif()
+
+if(LI4WEI_CAPTURE)
+    target_compile_definitions(fourthward_xr PRIVATE LI4WEI_CAPTURE=1)
+endif()

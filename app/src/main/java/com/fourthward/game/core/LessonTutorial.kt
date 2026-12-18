@@ -12,12 +12,12 @@ data class LessonBox(val id: String, val center: Vec3, val halfExtents: Vec3)
 data class LessonKeyframe(val character: Vec3, val angleRadians: Double = 0.0)
 
 enum class LessonGesture(val hint: String) {
-    WALK("前伸抓握，再连续回拉。蓝色边光表示正在前进，停手即停。"),
-    ROTATE_RIGHT("右手前伸，掌心向前。向右划出辅助线，沿线右移增大角度。"),
-    ROTATE_LEFT("右手前伸，掌心向前。向左划出辅助线，沿线左移减小角度。"),
-    ROTATE("右手前伸，掌心向前。横移后沿线旋转，放下手即可结束。"),
-    ROTATE_THEN_WALK("右手张掌向前，沿线横移旋转。面向目标，抓握后回拉前进。"),
-    PANEL("任一手张开，掌心朝自己或朝上保持 1.5 秒开面板。把手伸到面板前，握拳关闭。"),
+    WALK("先张开手向前伸，再握拳。回拉前进，前推后退，斜拉反向斜走。"),
+    ROTATE_RIGHT("张开右手向前伸，掌心向前。向右划出辅助线，沿线右移增大角度。"),
+    ROTATE_LEFT("张开右手向前伸，掌心向前。向左划出辅助线，沿线左移减小角度。"),
+    ROTATE("张开右手向前伸，掌心向前。横移后沿线旋转，放下手即可结束。"),
+    ROTATE_THEN_WALK("右手张开，掌心朝前，沿线横移旋转。再张手前伸，握拳回拉前进。"),
+    PANEL("掌心朝自己或朝上保持 1.5 秒。食指碰按钮，收回确认。贴近面板握拳收起。"),
 }
 
 data class LessonStep(
@@ -30,8 +30,6 @@ data class LessonStep(
     val pathBefore: List<Vec3> = emptyList(),
     val blockedAtEnd: Boolean = false,
     val goalReachedAtEnd: Boolean = false,
-    val fromMotionSeconds: Double = 0.0,
-    val toMotionSeconds: Double = fromMotionSeconds,
     val gesture: LessonGesture? = when {
         to.angleRadians > from.angleRadians -> LessonGesture.ROTATE_RIGHT
         to.angleRadians < from.angleRadians -> LessonGesture.ROTATE_LEFT
@@ -43,7 +41,6 @@ data class LessonStep(
         require(id.matches(Regex("[a-z][a-z0-9_]*")))
         require(title.isNotBlank() && narration.isNotBlank())
         require(durationSeconds.isFinite() && durationSeconds >= 0.0)
-        require(fromMotionSeconds.isFinite() && toMotionSeconds.isFinite())
         // Each click demonstrates either a rotation about the character, or an in-plane walk.
         val displacement = to.character - from.character
         if (abs(to.angleRadians - from.angleRadians) > 1e-10) {
@@ -62,7 +59,6 @@ data class LessonDefinition(
     val walls: List<LessonBox>,
     val steps: List<LessonStep>,
     val geometryTopic: GeometryTopic? = null,
-    val motionTopic: MotionTopic? = null,
 ) {
     init { require(steps.isNotEmpty() && steps.map { it.id }.distinct().size == steps.size) }
 }
@@ -79,8 +75,6 @@ data class LessonSnapshot(
     val blocked: Boolean,
     val goalReached: Boolean,
     val geometryTopic: GeometryTopic? = null,
-    val motionTopic: MotionTopic? = null,
-    val motionTimeSeconds: Double = 0.0,
     val walkSwing: Double = 0.0,
 ) {
     val planeRight: Vec3 get() = Vec3(cos(angleRadians), 0.0, sin(angleRadians))
@@ -106,8 +100,7 @@ private fun LessonStep.snapshot(definition: LessonDefinition, progress: Double, 
     // The origin slides within the same plane while walking, so its normal offset is fixed.
     return LessonSnapshot(character, definition.goal, character, angle, definition.walls,
         path, blockedAtEnd && progress == 1.0, goalReachedAtEnd && progress == 1.0,
-        definition.geometryTopic, definition.motionTopic,
-        fromMotionSeconds + (toMotionSeconds - fromMotionSeconds) * eased, swing)
+        definition.geometryTopic, swing)
 }
 
 /** No timer starts the next step or enters the game. The caller explicitly handles the final button. */
@@ -213,7 +206,7 @@ object LessonTutorials {
                 id = "l1_plane",
                 title = "它生活在一个平面里",
                 gesture = LessonGesture.PANEL,
-                narration = "看这张竖着的平面，它就是小人的整个世界。你可以走到侧面看一看。想打开面板，张开任一只手，掌心朝向自己或朝上。对准按钮，捏合拇指和食指，再松开，就能点击。也可以用食指轻轻戳一下。",
+                narration = "看这张竖着的平面，它就是小人的整个世界。你可以走到侧面看一看。想打开面板，张开任一只手，掌心朝向自己或朝上。也可以用食指轻轻戳一下。",
                 durationSeconds = 0.0, from = pose(start),
             ),
             LessonStep(
@@ -297,20 +290,20 @@ object LessonTutorials {
             LessonStep(
                 id = "l3_rotate_back",
                 title = "让终点重新进入平面",
-                narration = "到这里，再把平面转九十度。看，终点重新出现了！新的平面穿过围墙里面，给我们留出了一条回去的路。你可以走到侧面仔细看看。",
+                narration = "在这里，再把平面转九十度。看，终点又出现了！现在小人和终点在同一个平面上，它们之间已经没有墙了。你可以走到模型侧面，看看这条路。",
                 durationSeconds = 2.0, from = pose(aligned), to = pose(aligned, quarter), pathBefore = listOf(start, blocked, outside, aligned),
             ),
             LessonStep(
                 id = "l3_return",
-                title = "从另一维回到围墙内部",
-                narration = "顺着这条路走回来，就到终点了。我们没有穿过任何一面墙。原来在二维里完全封闭的地方，从三维的另一侧，就能绕进来。",
+                title = "从另一维绕进围墙",
+                narration = "看，小人从围墙外绕进去了。它走到了终点，一面墙也没穿过。原来在二维里四面封闭的地方，借助第三个方向，就有了进去的路。",
                 durationSeconds = 1.8, from = pose(aligned, quarter), to = pose(goal, quarter), pathBefore = listOf(start, blocked, outside, aligned), goalReachedAtEnd = true,
             ),
             LessonStep(
                 id = "l3_ready",
                 title = "三维中的封闭，也可以从四维绕过",
                 gesture = LessonGesture.ROTATE_THEN_WALK,
-                narration = "接下来，把刚才的平面想成你的三维切片，把外面的空间想成四维空间。道理是一样的。第三关有六面墙，把终点完全围住。试着转动切片，走到墙外，再从另一个方向回到里面。",
+                narration = "接下来，换你来试。你站在盒子外面，绿旗在里面。最初的三维切片里，六面墙把绿旗围得严严实实。转动切片，沿第四个方向走出墙体的厚度，再绕进去找绿旗。",
                 durationSeconds = 0.0, from = pose(goal, quarter), pathBefore = listOf(start, blocked, outside, aligned, goal), goalReachedAtEnd = true,
             ),
         )),
@@ -388,75 +381,6 @@ object LessonTutorials {
                 durationSeconds = 0.0, from = pose(Vec3.ZERO, PI / 2),
             ),
         ), geometryTopic = GeometryTopic.AMBIGUOUS_SECTION),
-        LessonDefinition(9, "先理解：垂直穿过切片", Vec3.ZERO, emptyList(), listOf(
-            LessonStep(
-                id = "l10_motion_plane", title = "平面不动，让球走过来",
-                narration = "先看左边。这个球在平面外，小人还看不见它。这一次我们不转平面，而是让球朝着平面直直地移动。右边对应的是一个四维球，它也在朝你的三维切片靠近。",
-                durationSeconds = 0.0, from = pose(Vec3.ZERO),
-            ),
-            LessonStep(
-                id = "l10_motion_enter", title = "从小圆片到最大的圆片",
-                narration = "球碰到平面了。左边先出现一个很小的圆片，随后越来越大，圆心一直留在原处。看看右边，小球截面也在原处变大。不是整个球膨胀了，而是球的不同部位正在穿过切片。",
-                durationSeconds = 3.4, from = pose(Vec3.ZERO), fromMotionSeconds = 0.0, toMotionSeconds = 3.0,
-            ),
-            LessonStep(
-                id = "l10_motion_leave", title = "穿过去以后，截面逐渐消失",
-                narration = "球继续往前。左边的圆片从最大慢慢缩小，最后消失；右边也是一样。球仍然完整地存在，只是已经走到了切片另一侧。你可以绕到左边模型的侧面，确认球去了哪里。",
-                durationSeconds = 3.4, from = pose(Vec3.ZERO), fromMotionSeconds = 3.0, toMotionSeconds = 6.0,
-            ),
-            LessonStep(
-                id = "l10_motion_ready", title = "观察一次完整的穿行",
-                gesture = LessonGesture.WALK,
-                narration = "接下来，观察眼前四维球的往返运动。先保持切片方向，留意截面出现的位置、最大的时候，以及消失的过程。你也可以走到侧面看一看，再想想左边那个球穿过平面的样子。",
-                durationSeconds = 0.0, from = pose(Vec3.ZERO), fromMotionSeconds = 3.0,
-            ),
-        ), motionTopic = MotionTopic.NORMAL_SPHERE),
-        LessonDefinition(10, "先理解：斜着穿过切片", Vec3.ZERO, emptyList(), listOf(
-            LessonStep(
-                id = "l11_motion_plane", title = "换一条斜向的路线",
-                narration = "这次，左边的球不再直直地穿过平面，而是沿一条斜线走。它既向平面靠近，也向旁边移动。右边的四维球沿对应的斜向路线移动。猜一猜，截面会有什么不同？",
-                durationSeconds = 0.0, from = pose(Vec3.ZERO),
-            ),
-            LessonStep(
-                id = "l11_motion_enter", title = "大小和位置同时变化",
-                narration = "注意左边的圆片：它一边变大，圆心一边向旁边走。右边的小球截面也在变大，同时横向移动。大小变化告诉你球心离切片有多远，圆心移动则来自沿着平面的那部分运动。",
-                durationSeconds = 3.4, from = pose(Vec3.ZERO), fromMotionSeconds = 0.0, toMotionSeconds = 3.0,
-            ),
-            LessonStep(
-                id = "l11_motion_leave", title = "继续前进，边走边缩小",
-                narration = "球走过最宽的部分后，截面开始缩小，但还在继续向旁边移动。看看两边，大小和位置这两种变化始终对应着。只看大小会漏掉一半线索；把路线也记下来，就更容易理解整个运动。",
-                durationSeconds = 3.4, from = pose(Vec3.ZERO), fromMotionSeconds = 3.0, toMotionSeconds = 6.0,
-            ),
-            LessonStep(
-                id = "l11_motion_ready", title = "同时追踪位置与大小",
-                gesture = LessonGesture.ROTATE,
-                narration = "现在轮到你观察。先看截面从哪里出现，又往哪里移动，再看看它何时最大、何时消失。可以从不同位置观察，也可以转动切片，比较同一条运动路线在不同方向上的样子。",
-                durationSeconds = 0.0, from = pose(Vec3.ZERO), fromMotionSeconds = 3.0,
-            ),
-        ), motionTopic = MotionTopic.OBLIQUE_SPHERE),
-        LessonDefinition(11, "先理解：有棱角的物体穿行", Vec3.ZERO, emptyList(), listOf(
-            LessonStep(
-                id = "l12_motion_plane", title = "换成一个倾斜的盒子",
-                narration = "左边上方是一个倾斜的立方体，下方是一个平直的长盒子。它们各自保持朝向，向平面移动。右边对应两种四维盒体的三维截面。我们来比较一下，有棱角的物体经过切片时，会留下什么不同的形状。",
-                durationSeconds = 0.0, from = pose(Vec3.ZERO),
-            ),
-            LessonStep(
-                id = "l12_motion_enter", title = "从三角形到六边形",
-                narration = "先看上方：左边一个角穿进来，出现了三角形，随后变成六边形；右边对应三棱柱和六棱柱。再看下方，长盒子进入以后，左边一直是长方形，右边一直是长方体。物体不同，运动中的截面变化也会不同。",
-                durationSeconds = 3.8, from = pose(Vec3.ZERO), fromMotionSeconds = 0.0, toMotionSeconds = 3.0,
-            ),
-            LessonStep(
-                id = "l12_motion_leave", title = "看着轮廓退出切片",
-                narration = "它们继续前进。上方的六边形变回三角形，右边的棱柱也改变了轮廓。下方的长盒子沿斜线移动，截面保持长方形，却向旁边滑动；右边的长方体也是如此。最后，两种截面都离开了视野。",
-                durationSeconds = 3.8, from = pose(Vec3.ZERO), fromMotionSeconds = 3.0, toMotionSeconds = 6.0,
-            ),
-            LessonStep(
-                id = "l12_motion_ready", title = "从运动中辨认形状",
-                gesture = LessonGesture.WALK,
-                narration = "去比较这两种移动的盒体吧。先看上方截面的棱数怎样改变，再跟踪下方长方体的位置。你可以走到侧面观察它们的厚度，把眼前的立体变化和左边平面里的多边形联系起来。",
-                durationSeconds = 0.0, from = pose(Vec3.ZERO), fromMotionSeconds = 3.0,
-            ),
-        ), motionTopic = MotionTopic.MOVING_BOX),
     )
 
     fun lesson(levelIndex: Int): LessonDefinition {

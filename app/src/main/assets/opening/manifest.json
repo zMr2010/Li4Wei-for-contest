@@ -1,0 +1,62 @@
+{
+  "clips": [
+    {
+      "id": "arrival",
+      "file": "arrival.m4a",
+      "durationSeconds": 16.155542,
+      "sha256": "911d1d11e6971ac68dc78e20cb70fd6203440061c1ca750ea4d0abbe8951b268",
+      "text": "听得见……刚才你喊我醒醒的时候，我都听见了。那时候，我没办法回答你。现在，我们的意识连在一起了。它们大概想不到，人类也能学会理解它们的世界。来吧，接下来的路，我陪你走。",
+      "spokenText": "听得见……刚才你喊我醒醒的时候，我都听见了。那时候，我没办法回答你。现在，我们的意识连在一起了。它们大概想不到，人类也能学会理解它们的世界。来吧，接下来的路，我陪你走。",
+      "temperature": 0.62,
+      "seed": 1327,
+      "textSha256": "29de754b2fbddfc2c55e96fca27ac4131f40cf5212c2521923842539a8964c9b"
+    },
+    {
+      "id": "return",
+      "file": "return.m4a",
+      "durationSeconds": 3.60775,
+      "sha256": "b9a4179d09eed0268ea60f46edd364e23142e6eaab3f6a89af0a0920d16951c7",
+      "text": "你回来啦。咱们接着找回家的路吧。",
+      "spokenText": "你回来啦。咱们接着找回家的路吧。",
+      "temperature": 0.62,
+      "seed": 1328,
+      "textSha256": "95d64447c45b8f35689a8c055673e2bf7ec7b2189a83194d3c1c3fd9a8fb6dd2"
+    },
+    {
+      "id": "hero_return",
+      "file": "hero_return.m4a",
+      "durationSeconds": 5.249,
+      "sha256": "7b17e6012c238068ad1962e24bc988d3d07aa3d23353016d181428a274f3671d",
+      "text": "欢迎回来，我们的英雄。今天想去哪儿？我陪你。",
+      "spokenText": "欢迎回来，我们的英雄。今天想去哪儿？我陪你。",
+      "temperature": 0.62,
+      "seed": 1329,
+      "textSha256": "2c4733634d2212991947c531b39c4d7e1e60c80e98b605b1a287c29e9fe0f77a"
+    },
+    {
+      "id": "hero_victory",
+      "file": "hero_victory.m4a",
+      "durationSeconds": 11.017292,
+      "sha256": "74dbc305fac72255bec1e6bbe6a8fa7e93b7057576c84cad1f06e1233178f7d5",
+      "text": "你真的都走通了！这一次，我终于敢告诉大家，我们有希望回家了。还有一句话，我只想说给你听……你能平安回来，真好。",
+      "spokenText": "你真的都走通了！这一次，我终于敢告诉大家，我们有希望回家了。还有一句话，我只想说给你听……你能平安回来，真好。",
+      "temperature": 0.62,
+      "seed": 1330,
+      "textSha256": "4bc632c900d4c4ee9fcd2bcb4464b6eb3ea86d44618ba7b4220dedd8b5931c92"
+    }
+  ],
+  "encoding": {
+    "codec": "AAC-LC",
+    "nominalBitrateKbps": 192,
+    "channels": 2,
+    "sampleRateHz": 48000
+  },
+  "voiceTargetLufs": -15.5,
+  "engine": "mlx-audio",
+  "model": "mlx-community/Qwen3-TTS-12Hz-0.6B-Base-8bit",
+  "reference": {
+    "file": "tools/voice-reference/l3_blocked.m4a",
+    "sha256": "e1e202fdf40d387dc5530fa6649eb2fcecabb75c463eee828ea3eed6d24b97ff"
+  },
+  "language": "zh-CN"
+}

@@ -59,6 +59,23 @@ class TutorialSandboxTest {
         assertTrue(tutorial.scene.path.distinct().size >= 5)
     }
 
+    @Test fun redrawMovesThePausedTableWithoutRewindingTheLesson() {
+        val head = VrTrackingMath.head(floatArrayOf(0f, 1.6f, 0f, 0f, 0f, 0f, 1f))!!
+        val table = checkNotNull(TutorialSandbox.open(0, head))
+        table.tick(1.7, true)
+        val before = table.vertices()
+        assertFalse(table.tick(8.0, false))
+        val moved = head.copy(position = head.position + Vec3(3.0, 0.0, -2.0))
+        table.reanchor(moved)
+        val after = table.vertices()
+        assertEquals(before.size, after.size)
+        for (i in before.indices step 7) {
+            assertEquals(before[i] + 3f, after[i], 1e-5f)
+            assertEquals(before[i + 1], after[i + 1], 1e-5f)
+            assertEquals(before[i + 2] - 2f, after[i + 2], 1e-5f)
+        }
+    }
+
     @Test fun bothChaptersPlaceAStableTrackingSpaceMesh() {
         val head = VrTrackingMath.Pose(Vec3(1.3, 1.6, -.4), Vec3(0.0, 0.0, -1.0),
             Vec3(0.0, 1.0, 0.0), Vec3(1.0, 0.0, 0.0))

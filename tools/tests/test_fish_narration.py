@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import struct
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch, MagicMock
@@ -82,6 +83,7 @@ class FishNarrationTests(unittest.TestCase):
 
     def test_http_error_is_redacted_without_retry_or_paid_fallback(self):
         error = urllib.error.HTTPError(fish.ENDPOINT, 402, "secret-in-message", {}, io.BytesIO(b"secret-in-body"))
+        self.addCleanup(error.close)
         opener = MagicMock()
         opener.open.side_effect = error
         with patch.object(fish.urllib.request, "build_opener", return_value=opener):
@@ -118,6 +120,68 @@ class FishNarrationTests(unittest.TestCase):
             fish.main(["--check", "--step", step, "--output", str(self.output)])
             fetch.assert_not_called()
         fish.shared.check_assets([(step, entries[step])], self.output, manifest)
+
+    def test_local_box_clips_are_checked_and_excluded_from_fish_requests(self):
+        scripts = dict(fish.shared.scripts(fish.shared.SOURCE))
+        legacy = "l3_closed"
+        local_ids = ["l3_rotate_back", "l3_return", "l3_ready"]
+        local = []
+        for step in local_ids:
+            clip = self.clip(step, scripts[step])
+            clip.pop("requestSha256")
+            clip.update(engine="mlx-audio", text=scripts[step], spokenText=scripts[step], seed=42, temperature=.8)
+            local.append(clip)
+        reference = "tools/voice-reference/l3_blocked.m4a"
+        voice = {"engine": "mlx-audio", "model": "local-test", "reference": {
+            "file": reference, "sha256": fish.shared.digest((fish.shared.ROOT / reference).read_bytes())}}
+        manifest = {"engine": "Fish Audio", **self.config, "localVoice": voice,
+                    "clips": [self.clip(legacy, scripts[legacy]), *local]}
+        path = self.output / "manifest.json"
+        path.write_text(json.dumps(manifest))
+        args = ["--step", legacy, "--output", str(self.output)]
+        for step in local_ids:
+            args.extend(["--step", step])
+        result = io.StringIO()
+        with patch.dict(os.environ, {}, clear=True), patch.object(fish, "fetch_audio") as fetch:
+            with contextlib.redirect_stdout(io.StringIO()):
+                fish.main(args + ["--check"])
+            with contextlib.redirect_stdout(result):
+                fish.main(args + ["--dry-run", "--reference-id", "another_voice"])
+            self.assertEqual([r["id"] for r in json.loads(result.getvalue())["requests"]], [legacy])
+            local[0]["spokenText"] = "过期的配音"
+            path.write_text(json.dumps(manifest))
+            with self.assertRaisesRegex(ValueError, "Local voice metadata"):
+                fish.main(args + ["--check"])
+            fetch.assert_not_called()
+
+    def test_stereo_bank_masters_new_takes_only_and_keeps_their_measured_duration(self):
+        first, second = fish.shared.scripts(fish.shared.SOURCE)[:2]
+        cached = self.clip(*first)
+        stereo = "AAC-LC, stereo, 48000 Hz, 192 kbit/s, M4A"
+        manifest = {"engine": "Fish Audio", **self.config, "format": stereo, "clips": [cached]}
+        path = self.output / "manifest.json"
+        path.write_text(json.dumps(manifest))
+        master = MagicMock(FORMAT=stereo)
+
+        def render(wav, encoded, bank):
+            self.assertEqual((wav.stem, encoded.stem, bank), (second[0], second[0], "narration"))
+            encoded.write_bytes(b"stereo-aac" * 500)
+            return 3.225
+
+        master.master_clip.side_effect = render
+        with patch.dict(os.environ, {"FISH_API_KEY": "test-token"}), patch.dict(sys.modules, {"master_narration": master}), \
+             patch.object(fish.shutil, "which", return_value="tool"), patch.object(fish, "fetch_audio") as fetch, \
+             patch.object(fish, "validated_wav", return_value=(b"dry-take", 2.425)), contextlib.redirect_stdout(io.StringIO()):
+            args = ["--step", first[0], "--step", second[0], "--output", str(self.output), "--reference-id", "example_voice"]
+            fish.main(args)
+            fish.main(args)
+            fish.main(args + ["--check"])
+        fetch.assert_called_once()
+        master.master_clip.assert_called_once()
+        saved = json.loads(path.read_text())
+        self.assertEqual(saved["format"], stereo)
+        self.assertEqual(saved["clips"][0], cached)
+        self.assertEqual(saved["clips"][1]["durationSeconds"], 3.225)
 
     def test_dry_run_is_keyless_and_read_only(self):
         result = io.StringIO()

@@ -5,6 +5,7 @@
 #include <cassert>
 #include <cstddef>
 #include <limits>
+#include <vector>
 
 namespace {
 using Point = std::array<float, 3>;
@@ -61,9 +62,57 @@ void checkMesh(const TrackedHandsMesh& mesh) {
         assert(vertex.color[3] == 255);
     }
 }
+
+void checkTrackingChanges() {
+    TrackedHandsMesh mesh;
+    const auto left = openHand(-.3f, -1.f);
+    const auto right = openHand(.3f);
+    const auto update = [&](const Joints& a, const Joints& b) {
+        mesh.clear();
+        mesh.addHand(a.data());
+        mesh.addHand(b.data());
+        checkMesh(mesh);
+        // A cache hit must reproduce all triangles, including cap winding.
+        TrackedHandsMesh fresh;
+        fresh.addHand(a.data());
+        fresh.addHand(b.data());
+        assert(mesh.indexLayout() == fresh.indexLayout());
+        assert(mesh.vertexCount() == fresh.vertexCount());
+        assert(mesh.indexCount() == fresh.indexCount());
+        assert(std::equal(mesh.indices(), mesh.indices() + mesh.indexCount(), fresh.indices()));
+    };
+    update(left, right);
+    const auto both = mesh.indexLayout();
+    const auto moved = openHand(-.5f, -1.f);
+    update(moved, right);
+    assert(mesh.indexLayout() == both);
+    assert(includes(mesh, joint(moved, XR_HAND_JOINT_INDEX_TIP_EXT)));
+    assert(!includes(mesh, joint(left, XR_HAND_JOINT_INDEX_TIP_EXT)));
+
+    // Equal totals with a missing joint on opposite hands shift different tubes.
+    auto partialLeft = left;
+    auto partialRight = right;
+    joint(partialLeft, XR_HAND_JOINT_INDEX_INTERMEDIATE_EXT, {missing, missing, missing});
+    joint(partialRight, XR_HAND_JOINT_INDEX_INTERMEDIATE_EXT, {missing, missing, missing});
+    update(partialLeft, right);
+    const auto partial = mesh.indexLayout();
+    const std::vector<TrackedHandsMesh::Index> indices(mesh.indices(), mesh.indices() + mesh.indexCount());
+    update(left, partialRight);
+    assert(mesh.indexLayout() != partial && mesh.indexCount() == indices.size());
+    assert(!std::equal(indices.begin(), indices.end(), mesh.indices()));
+
+    Joints lost;
+    lost.fill(missing);
+    update(lost, partialRight);
+    update(lost, lost);
+    assert(mesh.indexCount() == 0 && mesh.indexLayout() == 0);
+    update(left, right);
+    assert(mesh.indexLayout() == both);
+}
 }
 
 int main() {
+    checkTrackingChanges();
     TrackedHandsMesh mesh;
     const auto left = openHand(-.3f, -1.f);
     auto right = openHand(.3f);

@@ -21,8 +21,9 @@ internal object VrTrackingMath {
         fun localPosition(position: Vec3) = localVector(position - origin)
         fun trackingPosition(local: Vec3) = origin + right * local.x + back * local.z + Vec3(0.0, local.y, 0.0)
 
+        /** Move the physical anchor beneath the player. Crouching must never move the floor. */
         fun reanchored(trackingPosition: Vec3, local: Vec3): LevelSpace =
-            LevelSpace(trackingPosition - right * local.x - back * local.z - Vec3(0.0, local.y, 0.0), right, back)
+            LevelSpace(trackingPosition.copy(y = 0.0) - right * local.x - back * local.z, right, back)
 
         val worldModel = floatArrayOf(
             right.x.toFloat(), 0f, right.z.toFloat(), 0f,
@@ -59,14 +60,11 @@ internal object VrTrackingMath {
 
     /** Head-relative ground movement; pitch/roll never introduce vertical travel or slow walking.
      * The returned coordinates belong to the current 3D slice. SliceFrame alone applies theta. */
-    fun locomotion(head: Pose, rightMeters: Double, forwardMeters: Double, upMeters: Double = 0.0): Vec3 {
-        val right = horizontalRight(head) ?: return Vec3(0.0, upMeters, 0.0)
+    fun locomotion(head: Pose, rightMeters: Double, forwardMeters: Double): Vec3 {
+        val right = horizontalRight(head) ?: return Vec3.ZERO
         val forward = Vec3(right.z, 0.0, -right.x)
-        return right * rightMeters + forward * forwardMeters + Vec3(0.0, upMeters, 0.0)
+        return right * rightMeters + forward * forwardMeters
     }
-
-    /** A grab pull advances along the current OpenXR view's local −Z axis, including pitch. */
-    fun pullMovement(head: Pose, meters: Double): Vec3 = head.normal * -meters
 
     /** 26 XYZ positions in XR_HAND_JOINT_*_EXT order, optionally followed by palm joint orientation (xyzw). */
     fun hand(sample: FloatArray?, isLeft: Boolean, allowPartial: Boolean = false): HandLandmarks? {
@@ -77,13 +75,13 @@ internal object VrTrackingMath {
             val z = sample[index * 3 + 2]
             return if (x.isFinite() && y.isFinite() && z.isFinite()) Vec3(x.toDouble(), y.toDouble(), z.toDouble()) else null
         }
-        // The pointer needs the thumb/index tips, index axis and palm axes. Preserve missing
-        // landmarks on the other fingers so full-hand classifiers can reject incomplete shapes.
+        // A head-on poke can hide the thumb or knuckle. Keep the tip for direct touch,
+        // leaving missing joints invalid for gesture classifiers.
         fun finger(base: Int, knuckle: Int, distal: Int, tip: Int) = FingerLandmarks(
             point(base) ?: missingJoint, point(knuckle) ?: missingJoint, point(tip) ?: missingJoint, point(distal))
 
         val wrist = point(1) ?: if (allowPartial) missingJoint else return null
-        val indexBase = point(7) ?: return null
+        val indexBase = point(7) ?: if (allowPartial) missingJoint else return null
         val middleMetacarpal = point(11)
         val middleProximal = point(12) ?: if (allowPartial) missingJoint else return null
         val trackedPalm = point(0) ?: if (allowPartial) indexBase else return null
@@ -94,10 +92,11 @@ internal object VrTrackingMath {
             (middleMetacarpal + middleProximal) * .5 else trackedPalm
         val hand = HandLandmarks(wrist, palm, finger(2, 3, 4, 5), finger(7, 8, 9, 10),
             finger(12, 13, 14, 15), finger(17, 18, 19, 20), finger(22, 23, 24, 25))
-        if (!hand.thumb.tip.lengthSquared().isFinite() || !hand.index.tip.lengthSquared().isFinite()) return null
+        if (!hand.index.tip.lengthSquared().isFinite() || !allowPartial && !hand.thumb.tip.lengthSquared().isFinite()) return null
+        if (allowPartial && !indexBase.lengthSquared().isFinite()) return hand
         if (!allowPartial && !hand.index.knuckle.lengthSquared().isFinite()) return null
         if ((hand.middle.base - hand.wrist).lengthSquared() < 1e-12 ||
-            (hand.index.base - hand.little.base).lengthSquared() < 1e-12) return null
+            (hand.index.base - hand.little.base).lengthSquared() < 1e-12) return hand.takeIf { allowPartial }
         val planeNormal = unit(hand.palmNormalFromJoints(isLeft)) ?: return hand.takeIf { allowPartial }
         val alongBone = middleMetacarpal?.let { unit(middleProximal - it) } ?: return hand.copy(palmNormal = planeNormal)
         val trackedNormal = trackedPalmNormal(sample, alongBone, planeNormal)

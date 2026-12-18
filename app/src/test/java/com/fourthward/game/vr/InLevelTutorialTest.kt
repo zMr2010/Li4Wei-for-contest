@@ -11,14 +11,62 @@ import kotlin.math.cos
 import kotlin.math.sin
 import org.junit.Assert.*
 import org.junit.Test
+import java.io.File
 
 class InLevelTutorialTest {
+    @Test fun eachCueMatchesItsBundledVoiceCaption() {
+        val folder = listOf("src/main", "../app/src/main", "app/src/main")
+            .map { File(it, "assets/guidance") }.first { it.isDirectory }
+        val manifest = File(folder, "manifest.json").readText()
+        val cues = TutorialCue.entries
+        assertEquals(cues.map { it.clip }.toSet(),
+            folder.listFiles()!!.filter { it.extension == "m4a" }.map { it.nameWithoutExtension }.toSet())
+        for (cue in cues) {
+            val entry = manifest.substringAfter("\"clip\": \"${cue.clip}\"", "").substringBefore('}')
+            assertTrue(cue.clip, entry.contains("\"text\": \"${cue.text}\""))
+        }
+    }
+
+    @Test fun observationPromptsFollowTheCurrentGoalAndYieldToSpeechAndTheLowerHud() {
+        for (id in listOf("hypersphere", "tesseract", "ambiguity")) {
+            val play = TutorialPlay(id)
+            val game = play.game
+            val intro = requireNotNull(play.frame(FORWARD))
+            for (degrees in listOf(0, 45, if (id == "hypersphere") 135 else 90)) {
+                val prompt = requireNotNull(play.guide.caption(null, false))
+                assertTrue(prompt, prompt.startsWith("观察 $degrees° · "))
+                assertEquals(intro.text, play.guide.caption(intro, false))
+                assertNull(play.guide.caption(null, true))
+                game.rotate(Math.toRadians(degrees.toDouble()) - game.frame.angleRadians)
+                repeat(8) { game.tickObservation(.1) }
+            }
+            assertTrue(game.completed)
+            assertNull(play.guide.caption(null, false))
+        }
+    }
+
     @Test fun walkingCueWaitsForThePlayerToSeeTheFlag() {
         val play = TutorialPlay("walk")
         repeat(8) { assertNull(play.frame(BACKWARD)) }
         assertNull(play.frame(FORWARD))
         assertEquals(TutorialCue.FLAG, play.frame(FORWARD))
         repeat(8) { assertNull(play.frame(FORWARD)) }
+    }
+
+    @Test fun firstGestureContinuesWhenLookingAtTheHandButStopsOnDeviceChange() {
+        val play = TutorialPlay("walk")
+        play.frame(FORWARD)
+        assertEquals(TutorialCue.FLAG, play.frame(FORWARD))
+        play.frame(Vec3(0.0, -.95, -.31))
+        assertFalse(play.guide.obsolete(TutorialCue.FLAG))
+        assertTrue(play.guide.obsolete(TutorialCue.FLAG, hands = false))
+        assertFalse(play.guide.obsolete(TutorialCue.WALK_DIRECT, hands = false))
+        assertTrue(play.guide.obsolete(TutorialCue.SEARCH, hands = false))
+        assertTrue(play.guide.obsolete(TutorialCue.PALM, hands = false))
+        play.game.movePlanar(Vec3(1.0, 0.0, 0.0))
+        play.game.rotate(PI / 2)
+        play.frame(FORWARD)
+        assertTrue(play.guide.obsolete(TutorialCue.FLAG))
     }
 
     @Test fun lookingAroundForAHiddenFlagTriggersTheRotationInstruction() {
@@ -83,10 +131,10 @@ class InLevelTutorialTest {
         assertEquals(TutorialCue.BOX, play.frame(left))
     }
 
-    @Test fun rotationAcknowledgmentAndSeeingTheFlagInsideTheWallsAreSeparateCues() {
+    @Test fun rotationOrSeeingTheFlagIsNotACompletedWallLesson() {
         val play = TutorialPlay("around")
         assertTrue(play.game.rotate(PI / 2))
-        assertEquals(TutorialCue.ROTATION, play.frame(FORWARD, rotated = PI / 2))
+        assertNull(play.frame(FORWARD, rotated = PI / 2))
         repeat(8) { assertNull(play.frame(FORWARD)) }
 
         assertFalse(play.game.movePlanar(Vec3(1.2, 0.0, 0.0)).blocked)
@@ -96,7 +144,10 @@ class InLevelTutorialTest {
         assertFalse(play.game.movePlanar(Vec3(-1.2, 0.0, 0.0)).blocked)
         val towardFlag = play.flagHeading()
         repeat(2) { assertNull(play.frame(towardFlag)) }
-        assertEquals(TutorialCue.THROUGH, play.frame(towardFlag))
+        assertNull(play.frame(towardFlag))
+        assertFalse(play.guide.finish())
+        assertFalse(play.game.movePlanar(Vec3(0.0, 0.0, -1.2)).blocked)
+        assertTrue(play.guide.finish())
         assertFalse(play.guide.finish())
     }
 
@@ -113,8 +164,32 @@ class InLevelTutorialTest {
         assertFalse(play.guide.needsAttention)
         play.frame(BACKWARD)
         assertTrue(play.guide.needsAttention)
+        assertEquals("↓ 卡住了吗？低头看看三维教程吧。", play.guide.caption(null, false))
+        assertNull(play.guide.caption(null, true))
+        assertNotEquals("↓ 卡住了吗？低头看看三维教程吧。", play.guide.caption(null, false))
         play.guide.viewedSandbox()
         assertFalse(play.guide.needsAttention)
+    }
+
+    @Test fun theBackWallAlsoUsesTheOutsideToInsideHint() {
+        val play = TutorialPlay("around")
+        val game = play.game
+        val front = game.world.boxes.single { it.id == "tutorial-wall" }
+        val back = game.world.boxes.single { it.id == "tutorial-wall-back" }
+        assertTrue(game.playerFootWorld().w > front.center.w + front.halfExtents.w)
+        assertTrue(game.level.goal.center.w < front.center.w - front.halfExtents.w)
+        assertTrue(game.level.goal.center.w > back.center.w + back.halfExtents.w)
+        repeat(3) { play.frame(FORWARD) }
+        // Walk around the outside without rotating the slice or looking at either side.
+        for (delta in listOf(Vec3(4.0, 0.0, 0.0), Vec3(0.0, 0.0, -7.0), Vec3(-4.0, 0.0, 0.0))) {
+            assertFalse(game.movePlanar(delta).blocked)
+        }
+        assertEquals("tutorial-wall-back", TutorialVisibility.wallInView(game, BACKWARD))
+        val cue = (1..4).mapNotNull { play.frame(BACKWARD) }.single()
+        assertEquals(TutorialCue.BOX, cue)
+        assertFalse(cue.text.contains("侧面"))
+        assertTrue(cue.text.contains("你在盒子外面，绿旗在里面"))
+        assertFalse(game.level.instruction.contains("回到内部"))
     }
 
     @Test fun twentySecondsAfterSeeingTheWallTheGuideOffersTheSandboxOnce() {

@@ -117,6 +117,9 @@ class HandSwipeRotation(private val config: HandSwipeRotationConfig = HandSwipeR
             // A reaching or lowering hand often drifts sideways. Establish a new baseline
             // until it moves primarily along the candidate line.
             if (offAxis > .012 + abs(pendingMeters) * .60) {
+                // Start the dwell on the horizontal line, not during the reach towards it.
+                // A diagonal reach followed by a fist should not rotate the world first.
+                pose.reset()
                 clearAnchor()
             } else if (gesture.visible && abs(pendingMeters) >= ACTIVATION_TRAVEL_METERS) {
                 guide = SwipeGuide(hand.palm, right)

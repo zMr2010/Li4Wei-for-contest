@@ -51,19 +51,19 @@ class VrWorldEffectsTest {
         assertTrue(fx.frame(game, .01, true, true).isEmpty())
     }
 
-    @Test fun noDecorationsAreAddedToGeometryOrMotionObservationObjects() {
-        for (level in TutorialLevels.all().filter { it.geometryTopic != null || it.motionTopic != null }) {
+    @Test fun noDecorationsAreAddedToGeometryObjects() {
+        for (level in TutorialLevels.all().filter { it.geometryTopic != null }) {
             val game = FourthwardGame(listOf(level))
             val fx = VrWorldEffects()
             repeat(60) {
-                game.tickWorld(.1)
+                game.rotate(.01)
                 assertTrue("${level.id} received a decorative object", fx.frame(game, .1, true, true).isEmpty())
             }
         }
     }
 
     @Test fun worldEffectsDoNotAdvancePhysicsOrCompleteTheGame() {
-        val game = FourthwardGame(listOf(MotionPuzzles.levels().first()))
+        val game = FourthwardGame(listOf(StoneCourses.levels().first()))
         val beforeWorld = game.world
         val beforeFrame = game.frame
         val beforeHead = game.trackedHead
@@ -71,7 +71,7 @@ class VrWorldEffectsTest {
         assertSame(beforeWorld, game.world)
         assertSame(beforeFrame, game.frame)
         assertEquals(beforeHead, game.trackedHead)
-        assertEquals(0.0, game.motionTimeSeconds, 0.0)
+        assertEquals(0, game.stoneRun!!.pushes)
         assertFalse(game.completed)
         assertTrue(game.completedCheckpointIds.isEmpty())
     }
@@ -150,19 +150,6 @@ class VrWorldEffectsTest {
         game.movePlanar(Vec3(1.0, 0.0, 0.0))
         game.rotate(-PI / 2)
         assertTrue(fx.frame(game, .01, true, true).isEmpty())
-    }
-
-    @Test fun guideIsOnlyDecoratedWhileItsActualMovingSectionExists() {
-        val game = FourthwardGame(listOf(MotionPuzzles.levels().first()))
-        val fx = VrWorldEffects()
-        val first = settled(fx, game)
-        assertTrue(first.isNotEmpty())
-        // At the origin slice, the guide leaves Y=0 before any checkpoint is visible.
-        repeat(22) { game.tickWorld(.1) }
-        assertFalse(game.visibleSpheres().any { it.source.id == "guide-light" })
-        assertTrue(fx.frame(game, .1, true, true).isEmpty())
-        game.rotate(PI / 2)
-        assertTrue(settled(fx, game).isNotEmpty())
     }
 
     @Test fun verticesStayFiniteBoundedAndColorsUseStraightAlpha() {

@@ -13,9 +13,12 @@ data class TutorialLevel(
     val groupTitle: String = "移动",
     val geometryTopic: GeometryTopic? = null,
     val expedition: ExpeditionDefinition? = null,
-    val motionTopic: MotionTopic? = null,
-    val motionPuzzle: MotionPuzzle? = null,
+    val stone: StoneCourse? = null,
     val startAngleRadians: Double = 0.0,
+    val fold: FoldPuzzle? = null,
+    val isTutorial: Boolean = expedition == null,
+    val branchPredecessor: String? = null,
+    val codeOverride: String? = null,
 )
 
 object TutorialLevels {
@@ -34,7 +37,7 @@ object TutorialLevels {
                     boxes = listOf(Box4("demo-box", Vec4(-1.3, 0.15, 1.0, -2.0), Vec4(0.4, 0.4, 0.4, 0.4), solid = false)),
                     spheres = listOf(secondGoal),
                 )),
-            TutorialLevel("around", "03 · 进入封闭空间", "终点被四周、顶面和底面的六面墙包围，当前切片没有入口。转向另一维并移动，再回到内部。", "转到 90°，向右 1.2 米；回到 0° 后向前 3 米。再转到 90° 向左 1.2 米，向前到绿色旗帜。只旋转并不能穿墙。",
+            TutorialLevel("around", "03 · 进入封闭空间", "你从盒子外出发，绿旗在盒子里。最初的切片中，六面墙没有入口。沿第四个方向绕进盒子，走到绿旗旁。", "从起点面向正面墙，切片转到 90°，向右走 1.2 米。转回 0°，向前走 3 米。再转到 90°，向左走 1.2 米，向前走到绿旗旁。",
                 thirdGoal, 0xFF9FE870.toInt(), World4(
                     // At Y=0, six overlapping faces enclose a closed X-Z-W volume.
                     // The base lies below the navigational Z=0 ground, leaving the capsule
@@ -57,7 +60,19 @@ object TutorialLevels {
             geometryLevel("ambiguity", "06 · 相同截面，不同物体", GeometryTopic.AMBIGUOUS_SECTION,
                 "比较上下两个物体在不同方向的截面，找出起初看不见的长度差异。", "依次转到 0°、45°、90°，各停留片刻。一张相同的截面，不能确定完整物体相同。", 0xFF9FE870.toInt()),
         ).map { it.copy(title = it.title.replace(Regex("^\\d+ · "), "")) } +
-            ExpeditionLevels.all() + MotionStudyLevels.all() + MotionPuzzles.levels()
+            ExpeditionLevels.all() + StoneCourses.levels() + foldLevels()
+    }
+
+    // Keep the existing lesson and expedition slots. Progress resolves fold levels by stable ID.
+    private fun foldLevels() = FoldPuzzles.all.mapIndexed { index, puzzle ->
+        TutorialLevel(
+            puzzle.id, puzzle.title, puzzle.story, puzzle.clue,
+            FoldWorld.goal(puzzle), 0xFFFFC66D.toInt(), FoldWorld.build(puzzle, 0),
+            groupId = "recognition", groupTitle = "辨认", fold = puzzle,
+            isTutorial = index == 0,
+            branchPredecessor = FoldPuzzles.all.getOrNull(index - 1)?.id,
+            codeOverride = if (index == 3) "2-Ω" else null,
+        )
     }
 
     private fun geometryLevel(id: String, title: String, topic: GeometryTopic,

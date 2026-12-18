@@ -110,6 +110,7 @@ fun FourthwardPanel(state: PanelState, onAction: (PalmAction) -> Unit) {
                         PalmAction.CONTEXT -> state.contextLabel
                         PalmAction.LEVEL_LIST -> "关卡列表"
                         PalmAction.BACK -> "返回"
+                        PalmAction.HOME -> "返回主页"
                         PalmAction.LEVEL_1 -> "第一关"
                         PalmAction.LEVEL_2 -> "第二关"
                         PalmAction.LEVEL_3 -> "第三关"
@@ -122,13 +123,12 @@ fun FourthwardPanel(state: PanelState, onAction: (PalmAction) -> Unit) {
                         PalmAction.PREVIOUS_GROUP -> "上一组"
                         PalmAction.NEXT_GROUP -> "下一组"
                         PalmAction.TOGGLE_THEME -> "切换外观"
+                        PalmAction.SETTINGS -> "设置"
+                        PalmAction.CLEAR_USER_DATA -> "清空用户数据"
+                        PalmAction.CONFIRM_CLEAR_USER_DATA -> "确认清空"
                         PalmAction.DRAW_AREA -> "绘制活动区"
                         PalmAction.CONFIRM_AREA -> "确认活动区"
-                        PalmAction.HAND_SETTINGS -> "手势设置"
-                        PalmAction.SELECT_PINCH -> "射线捏合"
-                        PalmAction.SELECT_POKE -> "直接戳按"
-                        PalmAction.SELECT_DWELL -> "悬停选择"
-                        PalmAction.SELECT_CONTROLLER -> "使用手柄或键盘"
+                        PalmAction.SELECT_CONTROLLER -> "使用手柄"
                         PalmAction.SHOW_TUTORIAL -> "显示三维教程"
                     },
                     color = if (pressed) PalmStyle.Ink else PalmStyle.Ivory,
@@ -140,7 +140,7 @@ fun FourthwardPanel(state: PanelState, onAction: (PalmAction) -> Unit) {
         }
         if (state.debugMode) {
             Box(Modifier.offset(20.dp, 2.dp).size(360.dp, 34.dp), contentAlignment = Alignment.Center) {
-                Text("Tab 选择 · Enter 点击 · M 收起", color = PalmStyle.Ivory, fontSize = 20.sp)
+                Text("左扳机选择 · A 确认 · X 收起", color = PalmStyle.Ivory, fontSize = 20.sp)
             }
         } else FingerDepthFeedback(state.pointer)
     }

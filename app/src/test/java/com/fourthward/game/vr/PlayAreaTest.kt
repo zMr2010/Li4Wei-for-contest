@@ -41,27 +41,35 @@ class PlayAreaTest {
         assertEquals(0f, area.feedback(room.clearance(head)).strength, 0f)
     }
 
-    @Test fun leavingCalibrationAcrossTheRoomPreservesVirtualPoseHeadingAndLevel() {
+    @Test fun confirmingAcrossTheRoomWhileCrouchedPreservesFeetHeadingAndLevel() {
         val entry = VrTrackingMath.head(floatArrayOf(1f, 1.65f, 2f, 0f, .7071068f, 0f, .7071068f))!!
         val space = VrTrackingMath.levelSpace(entry)
         val game = FourthwardGame()
         game.updateTrackedHead(space.localPosition(entry.position))
         game.move(Vec3(.23, 0.0, -.4))
         game.rotate(.43)
-        val before = game.playerWorld()
+        val before = game.playerFootWorld()
         val angle = game.rotationDegrees
         val index = game.levelIndex
         // A different corner of the room, also exiting while crouched.
         val returned = Vec3(-2.4, .94, 4.2)
         val rebased = space.reanchored(returned, game.trackedHead)
         game.updateTrackedHead(rebased.localPosition(returned))
-        assertEquals(0.0, (game.playerWorld() - before).length(), 1e-8)
+        assertEquals(0.0, (game.playerFootWorld() - before).length(), 1e-8)
         assertEquals(angle, game.rotationDegrees, 1e-9)
         assertEquals(index, game.levelIndex)
-        assertEquals(0L, game.deathCount)
+        assertFalse(game.completed)
         val subsequentStep = Vec3(-.05, .03, .01)
         assertEquals(space.localVector(subsequentStep), rebased.localVector(subsequentStep))
         assertEquals(0.0, (rebased.trackingPosition(game.trackedHead) - returned).length(), 1e-8)
-        assertEquals(rebased.worldModel[13].toDouble(), returned.y - game.trackedHead.y, 1e-6)
+        assertEquals(0f, rebased.worldModel[13], 0f)
+        assertEquals(returned.y, game.playerWorld().z, 1e-8)
+        val standing = returned.copy(y = 1.65)
+        game.updateTrackedHead(rebased.localPosition(standing))
+        assertEquals(standing.y, game.playerWorld().z, 1e-8)
+        assertEquals(0.0, (game.playerFootWorld() - before).length(), 1e-8)
+        game.updateTrackedHead(rebased.localPosition(standing + subsequentStep))
+        assertEquals(subsequentStep.copy(y = 0.0).length(), (game.playerFootWorld() - before).length(), 1e-8)
+        assertEquals(before.z, game.playerFootWorld().z, 1e-8)
     }
 }

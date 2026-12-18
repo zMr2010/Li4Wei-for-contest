@@ -8,7 +8,7 @@ import org.junit.Test
 
 class VrLevelMapStateTest {
     private fun state(nodes: List<VrMapNode>, edges: List<VrMapEdge>, firstRow: Int = 0) =
-        VrLevelMapState(nodes, edges, firstRow, 10, 0, 15)
+        VrLevelMapState(nodes, edges, firstRow, 11, 0, 19)
 
     @Test fun edgesStopAtTheSameButtonEdgesUsedByPhysicalHitTesting() {
         val map = state(listOf(VrMapNode(0, 0, .5, true, true), VrMapNode(1, 1, .5, false, true)), listOf(VrMapEdge(0, 1)))
@@ -67,14 +67,15 @@ class VrLevelMapStateTest {
         val graph = LevelDependencyGraph(TutorialLevels.all())
         for (row in 0..graph.maxFirstRow) {
             val window = graph.window(row)
-            val map = state(graph.nodes.map { VrMapNode(it.index, it.row, it.column, true, true, it.width) },
-                window.edges.map { VrMapEdge(it.fromIndex, it.toIndex) }, row)
+            val map = VrLevelMapState(graph.nodes.map { VrMapNode(it.index, it.row, it.column, true, true, it.width) },
+                window.edges.map { VrMapEdge(it.fromIndex, it.toIndex) }, row, graph.totalRows,
+                graph.nodes.size, graph.nodes.size, window.visibleRows)
             window.nodes.forEachIndexed { slot, node ->
                 val button = window.layout.buttons[slot]
                 assertEquals(map.centerY(node.row), (button.top + button.bottom) / 2, 1e-12)
                 assertEquals(node.width, button.width, 1e-12)
             }
-            assertTrue(map.segments().all { it.y1 >= it.y2 })
+            assertTrue(map.segments().all { it.y1 >= it.y2 && it.y2 >= map.clipTop && it.y1 <= VrLevelMapState.BOTTOM })
         }
     }
     @Test fun atlasHoldsTheLargestMapWithAGutterAtTheCoarsestMip() {
@@ -85,7 +86,9 @@ class VrLevelMapStateTest {
     }
 
     @Test fun hudAtlasKeepsTheSourceTileResolutionAndGutter() {
-        assertEquals(VrAtlasRegion(656, 0, 300, 72), VrHudAtlas.angle)
+        assertEquals(VrAtlasRegion(656, 0, 160, 160), VrHudAtlas.angle)
+        assertEquals(VrHudAtlas.angle.height, VrHudAtlas.needle.height)
+        assertEquals(VrAtlasRegion(656, 168, 360, 88), VrHudAtlas.guideButton)
         assertEquals(VrAtlasRegion(0, 0, 640, 184), VrHudAtlas.tutorial)
         assertAtlasGutters(VrHudAtlas.all, VrHudAtlas.width, VrHudAtlas.height)
     }

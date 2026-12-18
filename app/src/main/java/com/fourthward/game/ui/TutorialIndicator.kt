@@ -39,7 +39,6 @@ data class TutorialStatus(
     val completed: Boolean,
     val distanceMeters: Double? = null,
     val blocked: Boolean = false,
-    val keyboardMode: Boolean = false,
 )
 
 /** ak-ui accent interpretation: clear hierarchy, neutral glass, purposeful action signals. */
@@ -86,8 +85,7 @@ fun TutorialIndicator(status: TutorialStatus) {
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         Text(
-            if (status.keyboardMode) "WASD 移动 · Q/E 旋转 · M 面板 · T 重试 · N 下一关"
-            else "右掌向前横移旋转 · 掌心朝自己或朝上 3 秒开面板",
+            "用食指轻戳按钮 · 用手柄指向后按扳机",
             color = ivory.copy(alpha = 0.7f), fontSize = 16.sp,
             maxLines = 1, overflow = TextOverflow.Ellipsis,
         )

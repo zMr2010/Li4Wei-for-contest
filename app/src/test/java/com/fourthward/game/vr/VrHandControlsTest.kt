@@ -20,20 +20,203 @@ class VrHandControlsTest {
     private val layout = PalmPanelLayout.game
     private val target = PalmAction.RESET_ANGLE
 
+    @Test fun practiceAcceptsAnObliquePokeEvenWhenTheThumbDisappearsAndTheFingerFlexes() {
+        for (left in listOf(true, false)) {
+            val setup = HandSetup()
+            val controls = VrHandControls()
+            openPanel(controls, left)
+            assertTrue(setup.apply(VrHandControls.Frame(opened = true)))
+            controls.resetForPage()
+            val panel = VrHandControls.Panel(head.copy(position = reach))
+            val practice = setup.layout()
+            fun sample(depth: Double, offset: Double, obscure: Boolean): VrHandControls.Frame {
+                val hand = shift(pointingHand(panel, depth, left, PalmAction.CONTEXT, practice), head.right * offset)
+                val pose = if (!obscure) hand else hand.copy(
+                    thumb = hand.thumb.copy(tip = Vec3(Double.NaN, Double.NaN, Double.NaN)),
+                    index = hand.index.copy(knuckle = hand.index.knuckle + head.up * .024))
+                return controls.update(.016, head, pose.takeIf { left }, pose.takeUnless { left }, panel, practice,
+                    emptySet(), true, false, .016, fixedDock = true, allowPanelDismiss = false)
+            }
+            assertFalse(setup.apply(sample(.045, -.060, false)))
+            val down = sample(.005, .0, true)
+            assertEquals(PalmAction.CONTEXT, down.pressed)
+            assertFalse(setup.apply(down))
+            assertFalse(setup.apply(sample(-.075, .060, true)))
+            assertEquals(HandSetup.Step.POKE, setup.step)
+            assertTrue(setup.apply(sample(.030, -.090, false)))
+            assertEquals(HandSetup.Step.CLOSE, setup.step)
+            assertNull(sample(.040, .0, false).action)
+        }
+    }
+
+    // Rotate an articulated hand about the same contact point. Replay the native 26-joint
+    // float stream so a classifier or adapter regression cannot hide behind a pointer mock.
+    @Test fun syntheticHandsTouchAndWithdrawFromEveryDirection() {
+        val panel = VrHandControls.Panel(checkNotNull(VrTrackingMath.panelPose(reach, head)))
+        val pose = panel.pose
+        val failures = mutableListOf<String>()
+        for (left in listOf(true, false)) for (angle in 0..90 step 15) for (azimuth in 0..315 step 45)
+            for (shape in listOf("open", "bent", "hiddenThumb", "tipOnly"))
+                for (path in listOf("normal", "deep", "diagonal", "edge", "slowDiagonal")) {
+                    val controls = VrHandControls()
+                    val a = Math.toRadians(angle.toDouble())
+                    val b = Math.toRadians(azimuth.toDouble())
+                    val side = pose.right * kotlin.math.cos(b) + pose.up * kotlin.math.sin(b)
+                    val along = pose.up * kotlin.math.cos(b) - pose.right * kotlin.math.sin(b)
+                    val axis = along * kotlin.math.sin(a) - pose.normal * kotlin.math.cos(a)
+                    val pad = along * kotlin.math.cos(a) + pose.normal * kotlin.math.sin(a)
+                    val open = openHand(Vec3.ZERO, left)
+                    val index = open.index
+                    val hand = if (shape != "bent") open else open.copy(index = index.copy(
+                        knuckle = index.base + Vec3(0.0, .030, .0),
+                        distal = index.base + Vec3(.0, .036, .020),
+                        tip = index.base + Vec3(.0, .028, .035)))
+                    val origin = pointingHand(panel, 0.0, left).index.tip
+                    fun sample(depth: Double, lateral: Double = .0): VrHandControls.Frame {
+                        val tip = origin + pose.normal * depth + side * lateral
+                        val joints = FloatArray(26 * 3) { Float.NaN }
+                        fun put(i: Int, point: Vec3) {
+                            if (shape == "tipOnly" && i != 10 || shape == "hiddenThumb" && i == 5) return
+                            val v = point - hand.index.tip
+                            val p = tip + side * v.x + axis * v.y + pad * v.z
+                            joints[i * 3] = p.x.toFloat()
+                            joints[i * 3 + 1] = p.y.toFloat()
+                            joints[i * 3 + 2] = p.z.toFloat()
+                        }
+                        put(0, hand.palm)
+                        put(1, hand.wrist)
+                        listOf(hand.thumb, hand.index, hand.middle, hand.ring, hand.little).forEachIndexed { i, f ->
+                            val base = 2 + i * 5
+                            if (i > 0) put(base - 1, (hand.wrist + f.base) * .5)
+                            put(base, f.base)
+                            put(base + 1, f.knuckle)
+                            put(base + 2, checkNotNull(f.distal))
+                            put(base + 3, f.tip)
+                        }
+                        val tracked = VrTrackingMath.hand(joints, left, allowPartial = true)
+                        return controls.update(.016, head, tracked.takeIf { left }, tracked.takeUnless { left },
+                            panel, layout, emptySet(), true, false, .016, fixedDock = true)
+                    }
+                    val frames = listOf(sample(.040, if (path == "edge") -.065 else .0),
+                        sample(.006), when (path) {
+                            "deep" -> sample(-.085)
+                            "slowDiagonal" -> sample(.010, .024)
+                            else -> sample(.003)
+                        },
+                        sample(.029, if (path == "diagonal" || path == "slowDiagonal") .065 else .0), sample(.05))
+                    if (frames[1].pressed != target || frames[2].pressed != target ||
+                        frames.map { it.action } != listOf(null, null, null, target, null))
+                        failures.add("$left/$angle/$azimuth/$shape/$path")
+                }
+        assertTrue("${failures.size} missed: ${failures.take(8)}", failures.isEmpty())
+    }
+
+
+    @Test fun eitherHandCanPushFromCloseToTheChestWithNoJumpAtTheThreshold() {
+        for (left in listOf(false, true)) for (depth in listOf(.08, .13, .22)) {
+            val controls = VrHandControls()
+            val open = openHand(reach.copy(z = -depth), left)
+            val closed = fist(open)
+            fun feed(h: HandLandmarks) = update(controls, left = h.takeIf { left }, right = h.takeUnless { left })
+            feed(open)
+            assertEquals(VrHandControls.PullPhase.IDLE, feed(closed).pullPhase)
+            var ready = false
+            var distance = .0
+            for (step in 1..14) {
+                val frame = feed(shift(closed, Vec3(.001 * step, .003 * step, -.03 * step)))
+                if (frame.pullPhase == VrHandControls.PullPhase.READY && !ready) {
+                    assertEquals(Vec3.ZERO, frame.pullMovement)
+                    ready = true
+                }
+                if (!ready) assertEquals(Vec3.ZERO, frame.pullMovement)
+                assertTrue(frame.pullMovement.z in .0.. .075)
+                distance += frame.pullMovement.z
+            }
+            assertTrue(ready && distance > .48)
+        }
+    }
+
+    @Test fun closeGripRejectsRetractionTrackingJumpsStaleHoldsAndCarriedFists() {
+        for (mode in listOf("walk", "jump", "release", "idle", "side", "reverse", "lost", "page")) {
+            val controls = VrHandControls()
+            val open = openHand(reach.copy(z = -.12), false)
+            val closed = fist(open)
+            fun feed(hand: HandLandmarks?, view: VrTrackingMath.Pose = head) =
+                assertEquals(mode, Vec3.ZERO, update(controls, view = view, right = hand).pullMovement)
+            feed(open)
+            feed(closed)
+            when (mode) {
+                "jump" -> feed(shift(closed, Vec3(.0, .0, -.31)))
+                "release" -> feed(open)
+                "idle" -> repeat(35) { feed(closed) }
+                "side" -> feed(shift(closed, Vec3(.12, .0, .0)))
+                "lost" -> feed(null)
+                "page" -> controls.resetMotion()
+                "reverse" -> {
+                    feed(shift(closed, Vec3(.0, .0, -.08)))
+                    feed(shift(closed, Vec3(.0, .0, -.13)))
+                    feed(shift(closed, Vec3(.0, .0, -.08)))
+                }
+            }
+            for (step in 1..9) {
+                val stride = Vec3(0.0, .0, -.04 * step)
+                feed(shift(if (mode == "release") open else closed, stride), if (mode == "walk") head.copy(position = head.position + stride) else head)
+            }
+        }
+    }
+
+    @Test fun driftingAfterHoldingStillNeedsIntentButSmallQuickPullsStillWork() {
+        for (wait in listOf(0, 10)) {
+            val controls = VrHandControls()
+            val open = openHand(reach, false)
+            val closed = fist(open)
+            fun sample(distance: Double) = update(controls, right = shift(closed, Vec3(.0, .0, distance)))
+            update(controls, right = open)
+            repeat(1 + wait) { sample(.0) }
+            assertEquals(wait == 0, sample(.019).pulling)
+            assertTrue(sample(.030).pulling)
+        }
+    }
+
+    @Test fun reachingOutDiagonallyDoesNotStartASwipeBeforeGripping() {
+        val controls = VrHandControls()
+        val open = openHand(reach.copy(x = .15, z = -.23), false, forwardPalm = true)
+        var hand = open
+        for (i in 1..7) {
+            hand = shift(open, Vec3(.026 * i, .0, -.030 * i))
+            assertFalse(update(controls, right = hand).rotation.active)
+        }
+        assertFalse(update(controls, right = shift(hand, Vec3(.04, .0, .0))).rotation.active)
+        val gripped = fist(hand)
+        update(controls, right = gripped)
+        assertTrue(update(controls, right = shift(gripped, Vec3(-.035, .0, .04))).pulling)
+    }
+
+    @Test fun passingOpenPalmMustSettleBeforeThePanelCanAppear() {
+        val controls = VrHandControls()
+        val palm = openHand(reach, false)
+        repeat(64) { i ->
+            val x = (.01 * (i % 32) - .16)
+            assertFalse(update(controls, right = shift(palm, Vec3(x, .0, .0))).opened)
+        }
+        assertTrue((0..32).any { update(controls, right = palm).opened })
+    }
+
     @Test fun forwardRequiresAFreshGripInFrontAndMeasuresOnlyNewRetraction() {
         val hand = openHand(reach, left = true)
         val closed = fist(hand)
         val controls = VrHandControls()
         assertFalse(update(controls, left = closed).pulling)
-        assertEquals(0.0, update(controls, left = shift(closed, Vec3(0.0, 0.0, .05))).forwardMeters, 0.0)
+        assertEquals(Vec3.ZERO, update(controls, left = shift(closed, Vec3(0.0, 0.0, .05))).pullMovement)
         update(controls, left = hand)
         val grabbed = update(controls, left = closed)
         assertEquals(VrHandControls.PullPhase.READY, grabbed.pullPhase)
         assertFalse(grabbed.pulling)
-        assertEquals(0.0, grabbed.forwardMeters, 0.0)
-        fun pullTo(z: Double) = update(controls, left = shift(closed, Vec3(0.0, 0.0, z))).forwardMeters
+        assertEquals(Vec3.ZERO, grabbed.pullMovement)
+        fun pullTo(z: Double) = -update(controls, left = shift(closed, Vec3(0.0, 0.0, z))).pullMovement.z
         assertEquals(.045 * 2.4, pullTo(.05), 1e-9)
-        assertEquals(.10 * 2.4, pullTo(.15), 1e-9)
+        assertEquals(.05 * 2.4, pullTo(.10), 1e-9)
+        assertEquals(.05 * 2.4, pullTo(.15), 1e-9)
         assertEquals(0.0, pullTo(.05), 1e-9)
         assertEquals(0.0, pullTo(.15), 1e-9)
         assertEquals(0.0, pullTo(.18), 0.0) // reversing the stroke ended this grip
@@ -58,13 +241,157 @@ class VrHandControlsTest {
         assertEquals(VrHandControls.PullPhase.IDLE, sample(.07).pullPhase)
         val resumed = sample(.12)
         assertFalse(resumed.pulling)
-        assertEquals(0.0, resumed.forwardMeters, 0.0)
+        assertEquals(Vec3.ZERO, resumed.pullMovement)
         update(controls, left = open)
         assertEquals(VrHandControls.PullPhase.READY, sample(0.0).pullPhase)
     }
 
-    @Test fun lateralAndDroppingFistsCannotTurnAnOffCenterGripIntoAPull() {
-        for (offAxis in listOf(Vec3(.08, 0.0, .014), Vec3(0.0, -.08, .015))) {
+    @Test fun pushingAndDraggingSidewaysOrDiagonallyWorksWithEitherFist() {
+        for (left in listOf(true, false)) {
+            val open = openHand(reach.copy(x = if (left) -.26 else .26, z = -.32), left)
+            val closed = fist(open)
+            for (delta in listOf(Vec3(0.0, 0.0, -.05), Vec3(.05, 0.0, 0.0), Vec3(-.05, 0.0, 0.0),
+                    Vec3(.03, .02, .04), Vec3(-.04, -.02, -.03))) {
+                val controls = VrHandControls()
+                fun sample(hand: HandLandmarks) =
+                    update(controls, left = hand.takeIf { left }, right = hand.takeUnless { left })
+                sample(open)
+                assertEquals(VrHandControls.PullPhase.READY, sample(closed).pullPhase)
+                val frame = sample(shift(closed, delta))
+                assertTrue("left=$left delta=$delta", frame.pulling)
+                assertFalse(frame.rotation.active)
+                val expected = delta.copy(y = 0.0) * (-.045 * 2.4 / .05)
+                assertEquals(0.0, (frame.pullMovement - expected).length(), 1e-9)
+                assertEquals(0.0, frame.pullMovement.y, 0.0)
+                assertEquals(Vec3.ZERO, sample(open).pullMovement)
+            }
+        }
+    }
+
+    @Test fun aPullUsesTheOriginalTravelGainAtDifferentFrameRatesAndWithRepeatedSamples() {
+        for (left in listOf(true, false)) for (hz in listOf(60, 72, 90, 120)) {
+            // Same 24 cm stroke. At 72 Hz, 12 fresh samples mean a hand speed of 1.44 m/s.
+            for ((samples, repeats) in listOf(48 to 1, 12 to 1, 12 to 3, 6 to 2)) {
+                val controls = VrHandControls()
+                val open = openHand(reach, left)
+                val closed = fist(open)
+                val dt = 1.0 / hz
+                fun frame(hand: HandLandmarks) = controls.update(dt, head, hand.takeIf { left },
+                    hand.takeUnless { left }, null, layout, emptySet(), true, true, dt)
+                frame(open)
+                frame(closed)
+                var moved = Vec3.ZERO
+                for (n in 1..samples) {
+                    val retraction = .24 * n / samples
+                    val sample = shift(closed, Vec3(0.0, 0.0, retraction))
+                    moved += frame(sample).pullMovement
+                    val expected = if (retraction < .014) 0.0 else (retraction - .005) * 2.4
+                    assertEquals("Hz=$hz sample=$n/$samples repeats=$repeats", expected, -moved.z, 1e-9)
+                    repeat(repeats - 1) { assertEquals(Vec3.ZERO, frame(sample).pullMovement) }
+                }
+                assertEquals(.564, moved.length(), 1e-9)
+                assertEquals(Vec3.ZERO, frame(shift(open, Vec3(0.0, 0.0, .24))).pullMovement)
+            }
+        }
+    }
+
+    @Test fun aSidewaysHeadShiftCannotWeakenOrSteerAnOtherwiseStraightPull() {
+        for (yaw in listOf(0.0, 45.0, 90.0)) {
+            val angle = Math.toRadians(yaw)
+            val right = Vec3(kotlin.math.cos(angle), 0.0, -kotlin.math.sin(angle))
+            val back = Vec3(-right.z, 0.0, right.x)
+            val facing = head.copy(right = right, normal = back)
+            val controls = VrHandControls()
+            val open = openHand(head.position - back * .50, left = true)
+            val closed = fist(open)
+            update(controls, view = facing, left = open)
+            update(controls, view = facing, left = closed)
+            var moved = Vec3.ZERO
+            for (i in 1..10) {
+                val sway = right * (.008 * i)
+                val retraction = .005 * i
+                val frame = update(controls, view = facing.copy(position = facing.position + sway),
+                    left = shift(closed, back * retraction))
+                moved += frame.pullMovement
+                assertEquals(i >= 3, frame.pulling)
+                assertEquals(0.0, moved.dot(right), 1e-9)
+                assertEquals(if (i < 3) 0.0 else (retraction - .005) * 2.4, -moved.dot(back), 1e-9)
+            }
+        }
+    }
+
+    @Test fun aFastDiagonalScalesOnceWithoutResidualMovementAndRejectsTrackingJumps() {
+        val controls = VrHandControls()
+        val open = openHand(reach, left = false)
+        val closed = fist(open)
+        update(controls, right = open)
+        update(controls, right = closed)
+        val moved = shift(closed, Vec3(.024, .01, -.032))
+        fun sample() = controls.update(.01, head, null, moved, null, layout, emptySet(), true, true, .01)
+        val movement = sample().pullMovement
+        assertEquals(.035 * 2.4, movement.length(), 1e-9)
+        assertEquals(0.0, movement.y, 0.0)
+        assertEquals(0.0, sample().pullMovement.length(), 0.0)
+        val jump = update(controls, right = shift(moved, Vec3(.12, .0, -.12)))
+        assertEquals(VrHandControls.PullPhase.IDLE, jump.pullPhase)
+        assertEquals(Vec3.ZERO, jump.pullMovement)
+    }
+
+    @Test fun reversingPastTheGripInOneFrameCannotStartMovingTheOtherWay() {
+        val controls = VrHandControls()
+        val open = openHand(reach, left = false)
+        val closed = fist(open)
+        update(controls, right = open)
+        update(controls, right = closed)
+        assertTrue(update(controls, right = shift(closed, Vec3(.03, 0.0, 0.0))).pulling)
+        val reversal = update(controls, right = shift(closed, Vec3(-.04, 0.0, 0.0)))
+        assertEquals(VrHandControls.PullPhase.IDLE, reversal.pullPhase)
+        assertEquals(Vec3.ZERO, reversal.pullMovement)
+    }
+
+    @Test fun walkingWithASteadyFistOrLeaningPastAStationaryFistAddsNoMovement() {
+        val controls = VrHandControls()
+        val open = openHand(reach, left = true)
+        val closed = fist(open)
+        update(controls, left = open)
+        update(controls, left = closed)
+        val stride = Vec3(.06, -.01, -.04)
+        val walked = head.copy(position = head.position + stride)
+        val carried = shift(closed, stride)
+        assertEquals(Vec3.ZERO, update(controls, view = walked, left = carried).pullMovement)
+        assertEquals(Vec3.ZERO, update(controls, view = head, left = carried).pullMovement)
+    }
+
+    @Test fun walkingWithASteadyFistDoesNotRequireExtraPullDistanceOnceStopped() {
+        val controls = VrHandControls()
+        val open = openHand(reach, left = true)
+        val closed = fist(open)
+        update(controls, left = open)
+        update(controls, left = closed)
+        val stride = Vec3(0.0, 0.0, -.08)
+        val walked = head.copy(position = head.position + stride)
+        val carried = shift(closed, stride)
+        assertEquals(Vec3.ZERO, update(controls, view = walked, left = carried).pullMovement)
+        val pulled = update(controls, view = walked, left = shift(carried, Vec3(0.0, 0.0, .03)))
+        assertEquals(.025 * 2.4, -pulled.pullMovement.z, 1e-9)
+    }
+
+    @Test fun millimetreTrackingNoiseDuringRealWalkingCannotAccumulateIntoAPull() {
+        val controls = VrHandControls()
+        val open = openHand(reach, left = true)
+        val closed = fist(open)
+        update(controls, left = open)
+        update(controls, left = closed)
+        repeat(60) { i ->
+            val walk = Vec3(.01 * i, 0.0, 0.0)
+            val jitter = Vec3(if (i % 2 == 0) .001 else -.001, 0.0, 0.0)
+            val frame = update(controls, view = head.copy(position = head.position + walk), left = shift(closed, walk + jitter))
+            assertEquals(Vec3.ZERO, frame.pullMovement)
+        }
+    }
+
+    @Test fun verticalHandMovementCannotTurnAnOffCenterGripIntoAPull() {
+        for (offAxis in listOf(Vec3(.01, .08, 0.0), Vec3(0.0, -.08, .015))) {
             val controls = VrHandControls()
             val open = openHand(reach.copy(x = -.31), left = true)
             update(controls, left = open)
@@ -72,7 +399,7 @@ class VrHandControlsTest {
             assertEquals(VrHandControls.PullPhase.READY, update(controls, left = closed).pullPhase)
             val slipped = update(controls, left = shift(closed, offAxis))
             assertEquals(VrHandControls.PullPhase.IDLE, slipped.pullPhase)
-            assertEquals(0.0, slipped.forwardMeters, 0.0)
+            assertEquals(Vec3.ZERO, slipped.pullMovement)
             assertFalse(update(controls, left = shift(closed, offAxis + Vec3(0.0, 0.0, .08))).pulling)
         }
     }
@@ -98,7 +425,7 @@ class VrHandControlsTest {
         }
     }
 
-    @Test fun aHeldPullSteersWithCurrentHeadYawAndPitchAndDoesNotMeasureHeadOnlyMotion() {
+    @Test fun lookingUpAndTurningDuringAPullCannotSteerItOrLiftTheFeet() {
         val controls = VrHandControls()
         val open = openHand(reach, left = true)
         val closed = fist(open)
@@ -106,22 +433,22 @@ class VrHandControlsTest {
         game.restartLevel(head.position)
         update(controls, left = open)
         update(controls, left = closed)
-        val first = update(controls, left = shift(closed, Vec3(0.0, 0.0, .08)))
-        game.move(VrTrackingMath.pullMovement(head, first.forwardMeters))
-        assertEquals(-.075 * 2.4, game.playerFootWorld().w, 1e-9)
+        val first = update(controls, left = shift(closed, Vec3(0.0, 0.0, .04)))
+        game.move(first.pullMovement)
+        assertEquals(-.035 * 2.4, game.playerFootWorld().w, 1e-9)
         val turned = head.copy(right = Vec3(0.0, 0.0, -1.0),
             up = Vec3(.6, .8, 0.0), normal = Vec3(.8, -.6, 0.0))
-        val still = update(controls, view = turned, left = shift(closed, Vec3(0.0, 0.0, .08)))
+        val still = update(controls, view = turned, left = shift(closed, Vec3(0.0, 0.0, .04)))
         assertTrue(still.pulling)
-        assertEquals(0.0, still.forwardMeters, 0.0)
-        val second = update(controls, view = turned, left = shift(closed, Vec3(0.0, 0.0, .16)))
-        game.move(VrTrackingMath.pullMovement(turned, second.forwardMeters))
-        assertEquals(-.08 * 2.4 * .8, game.playerFootWorld().x, 1e-9)
-        assertEquals(.08 * 2.4 * .6, game.playerFootWorld().z, 1e-9)
+        assertEquals(Vec3.ZERO, still.pullMovement)
+        val second = update(controls, view = turned, left = shift(closed, Vec3(0.0, .03, .08)))
+        game.move(second.pullMovement)
+        assertEquals(0.0, game.playerFootWorld().x, 1e-9)
+        assertEquals(0.0, game.playerFootWorld().z, 1e-9)
         assertEquals(-.075 * 2.4, game.playerFootWorld().w, 1e-9)
         assertEquals(0.0, game.rotationDegrees, 0.0)
         val translated = turned.copy(position = Vec3(0.0, 1.65, -.08))
-        assertEquals(0.0, update(controls, view = translated, left = shift(closed, Vec3(0.0, 0.0, .16))).forwardMeters, 0.0)
+        assertEquals(Vec3.ZERO, update(controls, view = translated, left = shift(closed, Vec3(0.0, .03, .08))).pullMovement)
         assertFalse(update(controls).pulling)
         assertFalse(update(controls, left = shift(closed, Vec3(0.0, 0.0, .20))).pulling)
     }
@@ -222,6 +549,8 @@ class VrHandControlsTest {
         assertNotEquals(placed, recalled.panel)
         controls.resetForScene()
         assertEquals(recalled.panel, sample(null).panel)
+        controls.resetForScene(forgetPlacement = true)
+        assertEquals(defaultDock, sample(null).panel)
     }
 
     @Test fun heldSummonSurvivesPageAndMenuResetsUntilReleaseButTrackingLossRearmsIt() {
@@ -282,17 +611,18 @@ class VrHandControlsTest {
         }
     }
 
-    @Test fun recallingAMapOnPinchReleaseDoesNotSelectTheOldCard() {
+    @Test fun recallingAMapOnLiftDoesNotSelectTheOldCard() {
         val controls = VrHandControls()
         val dock = openPanel(controls)
         val map = LevelDependencyGraph(TutorialLevels.all()).window(0).layout
         val aim = pointingHand(dock, .08, action = PalmAction.LEVEL_1, layout = map)
-        val grippingCard = pinch(aim)
+        val touching = pointingHand(dock, .004, action = PalmAction.LEVEL_1, layout = map)
         val summon = openHand(reach + Vec3(.27, 0.0, 0.0), left = false)
         fun sample(pointer: HandLandmarks) = controls.update(.05, head, pointer, summon, null, map, emptySet(),
             interactionReady = true, allowMotion = false, panelHoldDeltaSeconds = .05, allowMapDrag = true)
         assertEquals(PalmAction.LEVEL_1, sample(aim).hovered)
-        repeat(29) { assertEquals(PalmAction.LEVEL_1, sample(grippingCard).pressed) }
+        repeat(28) { assertNull(sample(aim).action) }
+        assertEquals(PalmAction.LEVEL_1, sample(touching).pressed)
         val recalled = sample(aim)
         assertTrue(recalled.opened)
         assertNotEquals(dock, recalled.panel)
@@ -361,6 +691,33 @@ class VrHandControlsTest {
         assertEquals(0.0, checkNotNull(retry.rightPanelHold).progress, 1e-9)
     }
 
+    @Test fun movingAnExistingFistIntoTheGuideDoesNotCloseItButOpeningThenGrippingThereWorks() {
+        for (left in listOf(false, true)) {
+            val guide = HandSetup()
+            assertTrue(guide.apply(VrHandControls.Frame(opened = true)))
+            val click = VrHandControls.Frame(action = PalmAction.CONTEXT)
+            assertTrue(guide.apply(click))
+            assertEquals(HandSetup.Step.CLOSE, guide.step)
+            val panel = VrHandControls.Panel(head.copy(position = reach))
+            val controls = VrHandControls()
+            fun sample(hand: HandLandmarks): Boolean {
+                val frame = controls.update(.025, head, hand.takeIf { left }, hand.takeUnless { left }, panel,
+                    guide.layout(), emptySet(), true, false, .025, fixedDock = true,
+                    allowPanelRecall = false)
+                return guide.apply(frame)
+            }
+            val open = openHand(reach, left)
+            val away = shift(open, Vec3(0.0, 0.0, .20))
+            assertFalse(sample(away))
+            assertFalse(sample(fist(away)))
+            for (i in 3 downTo 0) assertFalse(sample(shift(fist(open), Vec3(0.0, 0.0, i * .05))))
+            assertEquals(HandSetup.Step.CLOSE, guide.step)
+            assertFalse(sample(open))
+            assertTrue(sample(fist(open)))
+            assertEquals(HandSetup.Step.PULL, guide.step)
+        }
+    }
+
     @Test fun closingSuppressesTheOtherHeldPalmAndRequiresAFreshFullHoldToReopenAtTheSameSpot() {
         val orientations = listOf<(Vec3) -> Vec3>(
             { it }, { Vec3(it.z, it.y, -it.x) }, { Vec3(-it.x, it.y, -it.z) },
@@ -390,53 +747,6 @@ class VrHandControlsTest {
         }
     }
 
-    @Test fun eitherHandCanPinchOnceAndKeepsItsAimWhenTheFingerCurls() {
-        for (left in listOf(false, true)) {
-            val controls = VrHandControls()
-            val panel = openPanel(controls, left = left)
-            val pointing = pointingHand(panel, depth = .16, left = left)
-            fun use(hand: HandLandmarks) = if (left) update(controls, left = hand) else update(controls, right = hand)
-            assertEquals(target, use(pointing).hovered)
-            val curling = pointing.copy(index = pointing.index.copy(tip = pointing.index.knuckle + panel.pose.right * .034))
-            assertEquals(target, use(curling).hovered)
-            val curled = pinch(curling, gap = .027)
-            assertEquals(target, use(curled).pressed)
-            repeat(6) { assertNull(use(curled).action) }
-            val click = use(pointing)
-            assertEquals(target, click.action)
-            assertTrue(click.clickedByPinch)
-            assertFalse(click.closed)
-            assertNull(use(pointing).action)
-            assertNull(use(curled).action)
-            controls.resetPanelInput()
-            assertNull(use(curled).action)
-            assertNull(use(pointing).action)
-            assertNull(use(pinch(pointing)).action)
-            assertEquals(target, use(pointing).action)
-        }
-    }
-
-    @Test fun gradualPinchRetainsItsInitialTargetAsTheIndexMovesAcrossSeveralVisibleButtons() {
-        for (depth in listOf(.055, .20, .40)) {
-            val controls = VrHandControls()
-            val panel = openPanel(controls)
-            val open = pointingHand(panel, depth)
-            val initialGap = open.thumb.tip - open.index.tip
-            assertEquals(target, update(controls, left = open).hovered)
-            for (i in 1..10) {
-                val fraction = i / 10.0
-                val tip = open.index.tip + panel.pose.up * (.045 * fraction)
-                val gap = initialGap.length() * (1.0 - fraction) + .017 * fraction
-                val closing = open.copy(index = open.index.copy(tip = tip),
-                    thumb = open.thumb.copy(tip = tip + initialGap * (gap / initialGap.length())))
-                val frame = update(controls, left = closing)
-                assertNull(frame.action)
-                assertEquals(target, frame.hovered)
-            }
-            assertEquals(target, update(controls, left = open).action)
-        }
-    }
-
     @Test fun aPartialPinchCanBecomeAFullGripAtThePanel() {
         val controls = VrHandControls()
         val panel = openPanel(controls)
@@ -447,6 +757,30 @@ class VrHandControlsTest {
         assertTrue(update(controls, right = fist(pinched)).closed)
     }
 
+    @Test fun pointingIntoThePanelWorksEvenWithThePalmUpright() {
+        val panel = VrHandControls.Panel(head.copy(position = reach))
+        for (left in listOf(true, false)) {
+            val controls = VrHandControls()
+            fun sample(depth: Double): VrHandControls.Frame {
+                val tip = pointingHand(panel, depth, left).index.tip
+                val open = openHand(reach, left)
+                val hand = fist(open).copy(thumb = open.thumb)
+                val axis = panel.pose.normal * -.07
+                val finger = hand.index.copy(knuckle = hand.index.base + axis * .45,
+                    distal = hand.index.base + axis * .75, tip = hand.index.base + axis)
+                val posed = shift(hand.copy(index = finger), tip - finger.tip)
+                return controls.update(.016, head, posed.takeIf { left }, posed.takeUnless { left },
+                    panel, layout, emptySet(), true, false, .016, allowPanelRecall = false)
+            }
+            assertEquals(target, sample(.040).hovered)
+            assertEquals(target, sample(.010).pressed)
+            assertNull(sample(-.032).action)
+            assertNull(sample(.017).action)
+            assertEquals(target, sample(.028).action)
+            assertNull(sample(.040).action)
+        }
+    }
+
     @Test fun fingertipPokeRemainsAvailableWithoutDoubleFiringTheSameContact() {
         for (left in listOf(false, true)) {
             val controls = VrHandControls()
@@ -455,386 +789,264 @@ class VrHandControlsTest {
             val contact = pointingHand(panel, depth = .004, left = left)
             fun use(hand: HandLandmarks) = if (left) update(controls, left = hand) else update(controls, right = hand)
             assertNull(use(arm).action)
-            val click = use(contact)
+            val down = use(contact)
+            assertEquals(target, down.pressed)
+            assertNull(down.action)
+            assertFalse(down.clickedByPoke)
+            repeat(10) { assertNull(use(contact).action) }
+            val click = use(arm)
             assertEquals(target, click.action)
-            assertFalse(click.clickedByPinch)
+            assertTrue(click.clickedByPoke)
+            repeat(10) { assertNull(use(contact).action) }
             assertNull(use(pinch(contact)).action)
             assertNull(use(arm).action)
             assertNull(use(pinch(arm)).action)
+            assertNull(use(arm).action)
+            assertNull(use(contact).action)
             assertEquals(target, use(arm).action)
         }
-    }
-
-    @Test fun simultaneousPokeAndPinchActivateOnlyThePinchTarget() {
-        val controls = VrHandControls()
-        val panel = openPanel(controls)
-        val reference = PalmAction.TOGGLE_REFERENCE
-        val left = pointingHand(panel, depth = .05)
-        val right = pointingHand(panel, depth = .16, left = false, action = reference)
-        update(controls, left = left, right = right)
-        val touching = pointingHand(panel, depth = .004)
-        assertNull(update(controls, left = touching, right = pinch(right)).action)
-        assertNull(update(controls, left = touching, right = pinch(right)).action)
-        val click = update(controls, left = touching, right = right)
-        assertTrue(click.clickedByPinch)
-        assertEquals(reference, click.action)
-        assertNull(update(controls, left = touching, right = right).action)
     }
 
     @Test fun disabledButtonsAndTrackingGapsNeverActivateAndLessonBlockingCancelsThePull() {
         val controls = VrHandControls()
         val panel = openPanel(controls)
         val left = pointingHand(panel, depth = .05)
+        val touch = pointingHand(panel, depth = .005)
         update(controls, left = left, ready = false)
-        assertNull(update(controls, left = pinch(left)).action)
+        assertNull(update(controls, left = touch).action)
         update(controls, left = left)
-        assertNull(update(controls, left = pinch(left), disabled = setOf(target)).pressed)
+        assertNull(update(controls, left = touch, disabled = setOf(target)).pressed)
         assertNull(update(controls, left = left).action)
         update(controls)
-        assertNull(update(controls, left = pinch(left)).action)
+        assertNull(update(controls, left = touch).action)
 
         controls.resetForScene()
         val reachHand = openHand(reach, left = true)
         update(controls, left = reachHand, allowMotion = false)
         assertFalse(update(controls, left = fist(reachHand), allowMotion = false).pulling)
         val displaced = shift(fist(reachHand), Vec3(0.0, 0.0, .05))
-        assertEquals(0.0, update(controls, left = displaced).forwardMeters, 0.0)
+        assertEquals(Vec3.ZERO, update(controls, left = displaced).pullMovement)
     }
 
-    @Test fun capturedPinchIsCanceledByTrackingLossFocusResetOrAPageTransition() {
-        for (cancel in 0..3) {
+    @Test fun hoveringOrPinchingNeverClicksOrScrollsTheMapAndButtonsRequireContact() {
+        for (spec in listOf(layout, PalmPanelLayout.settings, LevelDependencyGraph(TutorialLevels.all()).window(0).layout)) {
             val controls = VrHandControls()
-            val panel = openPanel(controls)
-            val open = pointingHand(panel, depth = .16)
-            update(controls, left = open)
-            assertEquals(target, update(controls, left = pinch(open)).pressed)
-            when (cancel) {
-                0 -> update(controls)
-                1 -> controls.resetInput()
-                2 -> update(controls, left = pinch(open), ready = false)
-                else -> update(controls, left = pinch(open).copy(sampleAgeSeconds = .2))
+            val dock = VrHandControls.Panel(head.copy(position = reach))
+            val target = spec.buttons.first().action
+            val arm = pointingHand(dock, .045, action = target, layout = spec)
+            val touch = pointingHand(dock, .004, action = target, layout = spec)
+            fun sample(hand: HandLandmarks) = controls.update(.05, head, hand, null, dock, spec, emptySet(),
+                true, false, .05, allowMapDrag = target == PalmAction.LEVEL_1)
+            for (hand in listOf(shift(arm, head.normal * .25), arm, pinch(arm), pinch(touch),
+                shift(pinch(touch), head.up * .08), arm)) {
+                repeat(50) {
+                    val frame = sample(hand)
+                    assertNull(frame.action)
+                    assertNull(frame.pressed)
+                    assertEquals(0, frame.mapDragRows)
+                }
             }
-            assertNull(update(controls, left = pinch(open)).action)
-            assertNull(update(controls, left = open).action)
-            assertEquals(target, update(controls, left = pinch(open)).pressed)
-            assertEquals(target, update(controls, left = open).action)
         }
     }
 
-    @Test fun projectedCursorCanPinchEvenWhenTheFingerDoesNotCastARay() {
+    @Test fun lookDownMapAndSwitchAreDistinctPokeTargets() {
+        val down = head.copy(normal = Vec3(0.0, .6, .8), up = Vec3(0.0, .8, -.6))
+        val dock = LookDownHud().update(down, .12)!!.forFold().buttonDock()!!
+        for (available in listOf(false, true)) {
+            val layout = FoldActions.layout(available)
+            for (rect in layout.buttons) {
+                val controls = VrHandControls()
+                fun sample(hand: HandLandmarks) = controls.update(.025, down, hand, null, dock, layout,
+                    emptySet(), true, false, .025, allowPanelDismiss = false, fixedDock = true, allowPanelRecall = false)
+                fun point(depth: Double) = pointingHand(dock, depth, action = rect.action, layout = layout)
+                val arm = point(.05)
+                assertEquals(rect.action, sample(arm).hovered)
+                assertEquals(rect.action, sample(point(.004)).pressed)
+                assertNull(sample(point(.004)).action)
+                assertEquals(rect.action, sample(arm).action)
+            }
+        }
+    }
+
+    @Test fun shortMapTapAndFooterPokeBothConfirmOnClearWithdrawal() {
+        for (side in listOf(false, true)) for (primary in listOf(PalmAction.BACK, PalmAction.CONTEXT)) {
+            val controls = VrHandControls()
+            val panel = VrHandControls.Panel(head.copy(position = reach))
+            val map = LevelDependencyGraph(TutorialLevels.all()).window(0, primary).layout
+            fun sample(depth: Double, action: PalmAction, jitter: Double = 0.0): VrHandControls.Frame {
+                val hand = shift(pointingHand(panel, depth, side, action, map), panel.pose.up * jitter)
+                return controls.update(.025, head, hand.takeIf { side }, hand.takeUnless { side }, panel, map,
+                    emptySet(), true, false, .025, allowMapDrag = true)
+            }
+            val card = PalmAction.LEVEL_1
+            assertNull(sample(.05, card).action)
+            repeat(2) {
+                val down = sample(.004, card)
+                assertEquals(card, down.pressed)
+                assertNull(down.action)
+                assertNull(sample(.007, card, .003).action)
+                assertNull(sample(.009, card, -.004).action)
+                val lift = sample(.026, card, -.004)
+                assertEquals(card, lift.action)
+                assertTrue(lift.clickedByPoke)
+                assertNull(sample(.021, card).action)
+                assertNull(sample(.018, card).action)
+                assertNull(sample(.05, card).action)
+            }
+            controls.resetForPage()
+            // The jump from the first card to the footer exceeds the tracking discontinuity limit.
+            assertNull(sample(.06, primary).action)
+            assertNull(sample(.05, primary).action)
+            assertEquals(primary, sample(.004, primary).pressed)
+            assertEquals(primary, sample(.04, primary).action)
+        }
+    }
+
+    @Test fun approachingFromTwentyCentimetresPreviewsButOnlyAnActualPokeClicks() {
         val controls = VrHandControls()
         val panel = openPanel(controls)
-        val straight = pointingHand(panel, depth = .24)
-        fun sideways(v: Vec3) = v - panel.pose.normal * v.dot(panel.pose.normal) - panel.pose.right * v.dot(panel.pose.right) +
-            panel.pose.normal * v.dot(panel.pose.right) - panel.pose.right * v.dot(panel.pose.normal)
-        val hand = transform(straight, { straight.index.tip + sideways(it - straight.index.tip) }, ::sideways)
-        assertEquals(target, update(controls, left = hand).hovered)
-        assertEquals(target, update(controls, left = pinch(hand)).pressed)
-        assertEquals(target, update(controls, left = hand).action)
-    }
-
-    @Test fun pinchModeUsesTheFingerRayAtCloseRangeAndReleasesTheOriginalTarget() {
-        val controls = VrHandControls()
-        val panel = VrHandControls.Panel(checkNotNull(VrTrackingMath.panelPose(reach, head)))
-        val reference = PalmAction.TOGGLE_REFERENCE
-        val straight = pointingHand(panel, .10, action = reference)
-        // With a straight finger the projection and ray both hit the middle button.
-        // Turn the finger about its tip so the ray crosses the first button instead.
-        fun angled(v: Vec3): Vec3 {
-            val x = v.dot(panel.pose.right)
-            val n = v.dot(panel.pose.normal)
-            return panel.pose.right * (.866 * x + .5 * n) + panel.pose.normal * (.866 * n - .5 * x) +
-                panel.pose.up * v.dot(panel.pose.up)
+        fun at(depth: Double) = update(controls, left = pointingHand(panel, depth))
+        assertNull(at(.21).hovered)
+        repeat(45) {
+            val preview = at(.19)
+            assertEquals(target, preview.hovered)
+            assertNull(preview.pressed)
+            assertNull(preview.action)
         }
-        val angledHand = transform(straight, { straight.index.tip + angled(it - straight.index.tip) }, ::angled)
-        fun sample(hand: HandLandmarks) = controls.update(.025, head, hand, null, panel, layout, emptySet(),
-            true, false, .025, fixedDock = true, allowPanelDismiss = false, interactionMode = HandInteractionMode.PINCH)
-
-        val hover = sample(angledHand)
-        assertEquals(target, hover.hovered)
-        assertEquals(angledHand.index.tip, hover.aimOrigin)
-        val pressed = sample(pinch(angledHand))
-        assertEquals(target, pressed.pressed)
-        assertEquals(target, pressed.pinchGuide?.target)
-        assertNull(pressed.action)
-        val movedWhileHeld = sample(pinch(straight))
-        assertEquals(target, movedWhileHeld.pinchGuide?.target)
-        assertEquals(pressed.pinchGuide?.end, movedWhileHeld.pinchGuide?.end)
-        val released = sample(straight)
-        assertNull(released.pinchGuide)
-        assertEquals(target, released.action)
-        assertTrue(released.clickedByPinch)
-        assertEquals(reference, sample(straight).hovered)
+        assertNull(at(.10).action)
+        assertEquals(target, at(.007).pressed)
+        assertNull(at(.012).action)
+        assertNull(at(.002).action)
+        assertEquals(target, at(.032).action)
+        assertEquals(target, at(.003).pressed)
+        assertEquals(target, at(.04).action)
+        assertNull(update(controls, left = pointingHand(panel, .14), disabled = setOf(target)).hovered)
     }
 
-    @Test fun remotePinchShowsTheRightHandDirectionWithoutAPanel() {
+    @Test fun slowPokeWithJitterAndADiagonalWithdrawalStillChoosesTheCardFirstTouched() {
         val controls = VrHandControls()
-        val referencePanel = VrHandControls.Panel(checkNotNull(VrTrackingMath.panelPose(reach, head)))
-        val open = pointingHand(referencePanel, .18, left = false)
-        fun sample(hand: HandLandmarks?, mode: HandInteractionMode = HandInteractionMode.PINCH) =
-            controls.update(.025, head, null, hand, null, layout, emptySet(),
-                true, false, .025, fixedDock = true, interactionMode = mode)
-
-        assertNull(sample(open).pinchGuide)
-        val hand = pinch(open)
-        val guide = checkNotNull(sample(hand).pinchGuide)
-        val direction = checkNotNull(VrTrackingMath.indexRayDirection(hand.index))
-        assertEquals(hand.index.tip, guide.origin)
-        assertEquals(hand.index.tip + direction * 1.5, guide.end)
-        assertNull(guide.target)
-        assertNull(sample(null).pinchGuide)
-        assertNull(sample(hand, HandInteractionMode.POKE).pinchGuide)
-        assertNull(sample(hand, HandInteractionMode.DWELL).pinchGuide)
-    }
-
-    @Test fun heldPinchPointsAtAnEnabledButtonWithoutChangingWhatReleaseDoes() {
-        val controls = VrHandControls()
-        val panel = VrHandControls.Panel(checkNotNull(VrTrackingMath.panelPose(reach, head)))
-        val open = pointingHand(panel, .18)
-        fun sample(hand: HandLandmarks, disabled: Set<PalmAction> = emptySet()) =
-            controls.update(.025, head, hand, null, panel, layout, disabled,
-                true, false, .025, fixedDock = true, interactionMode = HandInteractionMode.PINCH)
-
-        // Pinching before an open pointing sample is available must not arm a click.
-        val held = sample(pinch(open))
-        assertEquals(target, held.pinchGuide?.target)
-        assertNull(held.pressed)
-        val disabled = sample(pinch(open), setOf(target))
-        assertNull(disabled.pinchGuide?.target)
-        assertEquals(held.pinchGuide?.end, disabled.pinchGuide?.end)
-        assertNull(sample(open).action)
-    }
-
-    @Test fun pinchModeDoesNotActivateFromProjectionOrPhysicalTouch() {
-        val controls = VrHandControls()
-        val panel = VrHandControls.Panel(checkNotNull(VrTrackingMath.panelPose(reach, head)))
-        val straight = pointingHand(panel, .06)
-        fun sideways(v: Vec3) = v - panel.pose.normal * v.dot(panel.pose.normal) - panel.pose.right * v.dot(panel.pose.right) +
-            panel.pose.normal * v.dot(panel.pose.right) - panel.pose.right * v.dot(panel.pose.normal)
-        val hand = transform(straight, { straight.index.tip + sideways(it - straight.index.tip) }, ::sideways)
-        fun sample(input: HandLandmarks) = controls.update(.025, head, input, null, panel, layout, emptySet(),
-            true, false, .025, fixedDock = true, allowPanelDismiss = false, interactionMode = HandInteractionMode.PINCH)
-        assertNull(sample(hand).pointer)
-        assertNull(sample(pinch(hand)).pressed)
-        assertNull(sample(hand).action)
-        assertEquals(target, sample(straight).hovered)
-        val contact = pointingHand(panel, .004)
-        assertNull(sample(contact).action)
-        repeat(90) { assertNull(sample(contact).action) }
-    }
-
-    @Test fun pinchModeBriefTrackingLossRequiresAReacquiredHoldBeforeRelease() {
-        for (reconnectHolding in listOf(false, true)) for (missingFrames in listOf(2, 6)) {
-            val controls = VrHandControls()
-            val panel = VrHandControls.Panel(checkNotNull(VrTrackingMath.panelPose(reach, head)))
-            val open = pointingHand(panel, .18)
-            fun sample(hand: HandLandmarks?) = controls.update(.025, head, hand, null, panel, layout, emptySet(),
-                true, false, .025, fixedDock = true, allowPanelDismiss = false, interactionMode = HandInteractionMode.PINCH)
-            assertEquals(target, sample(open).hovered)
-            assertEquals(target, sample(pinch(open)).pressed)
-            repeat(missingFrames) {
-                val missing = sample(null)
-                assertNull(missing.action)
-                assertNull(missing.aimOrigin)
-            }
-            if (reconnectHolding) assertNull(sample(pinch(open)).action)
-            val click = sample(open)
-            if (reconnectHolding && missingFrames == 2) assertEquals(target, click.action) else assertNull(click.action)
-            assertNull(sample(open).action)
-        }
-    }
-
-    @Test fun explicitPokeAndDwellOnlyActivateUsingTheSelectedMethod() {
-        val panel = VrHandControls.Panel(checkNotNull(VrTrackingMath.panelPose(reach, head)))
-        val arm = pointingHand(panel, .045)
-        val contact = pointingHand(panel, .004)
-        for (mode in listOf(HandInteractionMode.POKE, HandInteractionMode.DWELL)) {
-            val controls = VrHandControls()
-            fun sample(hand: HandLandmarks) = controls.update(.025, head, hand, null, panel, layout, emptySet(),
-                true, false, .025, fixedDock = true, allowPanelDismiss = false, interactionMode = mode)
-            assertEquals(target, sample(arm).hovered)
-            assertNull(sample(pinch(arm)).action)
-            assertNull(sample(arm).action)
-            val poked = sample(contact)
-            if (mode == HandInteractionMode.POKE) {
-                assertEquals(target, poked.action)
-                assertTrue(poked.clickedByPoke)
-                repeat(80) { assertNull(sample(arm).action) }
-            } else {
-                assertNull(poked.action)
-                repeat(38) { assertNull(sample(arm).action) }
-                val dwelled = sample(arm)
-                assertEquals(target, dwelled.action)
-                assertTrue(dwelled.clickedByDwell)
-                repeat(80) { assertNull(sample(arm).action) }
-            }
-        }
-    }
-
-    @Test fun mixedSettingsAllowRayPinchPhysicalPokeAndOneSecondDwell() {
-        val panel = VrHandControls.Panel(checkNotNull(VrTrackingMath.panelPose(reach, head)))
-        val straight = pointingHand(panel, .06)
-        fun sideways(v: Vec3) = v - panel.pose.normal * v.dot(panel.pose.normal) - panel.pose.right * v.dot(panel.pose.right) +
-            panel.pose.normal * v.dot(panel.pose.right) - panel.pose.right * v.dot(panel.pose.normal)
-        val sidewaysHand = transform(straight, { straight.index.tip + sideways(it - straight.index.tip) }, ::sideways)
-        val controls = VrHandControls()
-        fun sample(hand: HandLandmarks) = controls.update(.025, head, hand, null, panel, layout, emptySet(),
-            true, false, .025, fixedDock = true, allowPanelDismiss = false, mixedRayPinch = true)
-
-        assertEquals(target, sample(sidewaysHand).hovered)
-        assertNull(sample(pinch(sidewaysHand)).pressed)
-        assertNull(sample(sidewaysHand).action)
-        repeat(39) { assertNull(sample(sidewaysHand).action) }
-        assertTrue(sample(sidewaysHand).clickedByDwell)
-
-        val away = shift(straight, panel.pose.right * .10)
-        repeat(2) { sample(away) }
-        sample(straight)
-        val touch = pointingHand(panel, .004)
-        assertTrue(sample(touch).clickedByPoke)
-
-        sample(away)
-        sample(straight)
-        assertEquals(target, sample(pinch(straight)).pressed)
-        assertTrue(sample(straight).clickedByPinch)
-    }
-
-    @Test fun aRayPinchOnTheMapRemainsATapUntilIntentionalVerticalScrolling() {
-        val controls = VrHandControls()
-        val panel = VrHandControls.Panel(checkNotNull(VrTrackingMath.panelPose(reach, head)))
+        val panel = VrHandControls.Panel(head.copy(position = reach))
         val map = LevelDependencyGraph(TutorialLevels.all()).window(0).layout
-        val button = PalmAction.LEVEL_1
-        val open = pointingHand(panel, .16, action = button, layout = map)
-        fun sample(hand: HandLandmarks) = controls.update(.025, head, hand, null, panel, map, emptySet(),
-            true, false, .025, allowMapDrag = true, fixedDock = true, allowPanelDismiss = false,
-            interactionMode = HandInteractionMode.PINCH)
-        assertEquals(button, sample(open).hovered)
-        assertEquals(button, sample(pinch(open)).pressed)
-        val sideways = panel.pose.right * .04
-        assertEquals(button, sample(shift(pinch(open), sideways)).pressed)
-        assertEquals(button, sample(shift(open, sideways)).action)
-
-        sample(open)
-        sample(pinch(open))
-        val vertical = panel.pose.up * -.075
-        assertEquals(1, sample(shift(pinch(open), vertical)).mapDragRows)
-        assertNull(sample(shift(open, vertical)).action)
+        val card = PalmAction.LEVEL_1
+        val halfWidth = map.buttons.first { it.action == card }.width * map.widthMeters / 2
+        fun sample(depth: Double, fromEdge: Double): VrHandControls.Frame {
+            val hand = pointingHand(panel, depth, action = card, layout = map)
+            return controls.update(.025, head, shift(hand, panel.pose.right * (halfWidth + fromEdge)),
+                null, panel, map, emptySet(), true, false, .025, allowMapDrag = true)
+        }
+        assertNull(sample(.05, -.002).action)
+        assertEquals(card, sample(.004, -.002).pressed)
+        repeat(40) {
+            val frame = if (it % 2 == 0) sample(.006, .001) else sample(.003, -.003)
+            assertNull(frame.action)
+            assertEquals(0, frame.mapDragRows)
+        }
+        val release = sample(.025, .017)
+        assertEquals(card, release.action)
+        assertNull(release.pressed)
+        assertNull(sample(.045, .018).action)
     }
 
-    @Test fun pokeAndDwellModesUsePinchToScrollWithoutSelectingMapCards() {
-        val panel = VrHandControls.Panel(checkNotNull(VrTrackingMath.panelPose(reach, head)))
-        val graph = LevelDependencyGraph(TutorialLevels.all())
-        for (mode in listOf(HandInteractionMode.POKE, HandInteractionMode.DWELL)) {
+    @Test fun aSwipeStillOwnsTheFullThreeCentimetreDepthBandOnceTheFingerMoves() {
+        val controls = VrHandControls()
+        val panel = VrHandControls.Panel(head.copy(position = reach))
+        val map = LevelDependencyGraph(TutorialLevels.all()).window(0).layout
+        val card = PalmAction.LEVEL_1
+        val rowHeight = map.heightMeters * LevelMapWindow.ROW_SPACING
+        fun sample(depth: Double, rows: Double): Int {
+            val hand = pointingHand(panel, depth, action = card, layout = map)
+            val frame = controls.update(.025, head, shift(hand, panel.pose.up * (-rows * rowHeight)),
+                null, panel, map, emptySet(), true, false, .025, allowMapDrag = true)
+            assertNull(frame.action)
+            return frame.mapDragRows
+        }
+        sample(.05, 0.0)
+        sample(.005, 0.0)
+        assertEquals(0, sample(.013, .64))
+        assertEquals(1, sample(.025, .66))
+        assertEquals(-1, sample(.022, .30))
+        assertEquals(0, sample(.045, 0.0))
+    }
+
+    @Test fun returningToTheSameSlotAfterDraggingLosingTrackingOrChangingPageNeverTapsIt() {
+        val panel = VrHandControls.Panel(head.copy(position = reach))
+        val layout = LevelDependencyGraph(TutorialLevels.all()).window(0).layout
+        val target = PalmAction.LEVEL_1
+        val arm = pointingHand(panel, .05, action = target, layout = layout)
+        val touch = pointingHand(panel, .004, action = target, layout = layout)
+        for (interrupt in 0..8) {
             val controls = VrHandControls()
-            var window = graph.window(0)
-            val map = window.layout
-            val card = PalmAction.LEVEL_1
-            val open = pointingHand(panel, .16, action = card, layout = map)
-            val rowHeight = map.heightMeters * LevelMapWindow.ROW_SPACING
-            fun sample(hand: HandLandmarks?, ready: Boolean = true) = controls.update(.025, head, hand, null, panel,
-                window.layout, emptySet(), ready, false, .025, allowMapDrag = true, fixedDock = true,
-                allowPanelDismiss = false, interactionMode = mode).also {
-                window = graph.window(window.firstRow + it.mapDragRows)
-            }
-            fun holdAt(rows: Double) = shift(pinch(open), panel.pose.up * (-rows * rowHeight))
-
-            assertEquals(card, sample(open).hovered)
-            assertNull(sample(pinch(open)).pressed)
-            assertNull(sample(open).action)
-            sample(pinch(open))
-            assertEquals(0, sample(shift(pinch(open), panel.pose.right * .06)).mapDragRows)
-            assertEquals(1, sample(holdAt(.85)).mapDragRows)
-            assertEquals(1, sample(holdAt(1.85), ready = false).mapDragRows)
-            assertEquals(2, window.firstRow)
-            assertNull(sample(null).action)
-            assertEquals(0, sample(holdAt(1.85)).mapDragRows)
-            assertEquals(-1, sample(holdAt(1.1)).mapDragRows)
-            assertEquals(-1, sample(holdAt(.1)).mapDragRows)
-            assertEquals(0, window.firstRow)
-            assertNull(sample(open).action)
-
-            val arm = pointingHand(panel, .045, action = card, layout = map)
-            val contact = pointingHand(panel, .004, action = card, layout = map)
-            val away = shift(arm, panel.pose.up * (.8 * rowHeight))
-            assertNotEquals(card, sample(away).hovered)
+            fun sample(hand: HandLandmarks?, disabled: Set<PalmAction> = emptySet()) =
+                controls.update(.05, head, hand, null, panel, layout, disabled, true, false, .05,
+                    allowMapDrag = true, detectMenuMotion = true).also { assertNull(it.action); assertFalse(it.closed) }
             sample(arm)
-            if (mode == HandInteractionMode.POKE) {
-                val poked = sample(contact)
-                assertEquals(card, poked.action)
-                assertTrue(poked.clickedByPoke)
-            } else {
-                repeat(39) { assertNull(sample(arm).action) }
-                val dwelled = sample(arm)
-                assertEquals(card, dwelled.action)
-                assertTrue(dwelled.clickedByDwell)
+            assertEquals(target, sample(touch).pressed)
+            when (interrupt) {
+                0 -> sample(shift(touch, panel.pose.right * .025))
+                1 -> sample(shift(touch, panel.pose.up * .022))
+                2 -> sample(null)
+                3 -> controls.resetForPage()
+                4 -> controls.resetInput()
+                5 -> sample(touch, setOf(target))
+                6 -> sample(touch.copy(index = touch.index.copy(tip = Vec3(Double.NaN, .0, .0))))
+                7 -> sample(pinch(touch))
+                8 -> sample(touch.copy(sampleAgeSeconds = .20))
             }
+            sample(touch)
+            sample(arm)
         }
     }
 
-    @Test fun capturedMapScrollFollowsTheHandAcrossRowsAndReversesWithoutSelectingAChangedSlot() {
+    @Test fun capturedMapScrollFollowsTheFingerAcrossRowsAndReversesWithoutSelectingAChangedSlot() {
         val controls = VrHandControls()
         val panel = VrHandControls.Panel(checkNotNull(VrTrackingMath.panelPose(reach, head)))
         val graph = LevelDependencyGraph(TutorialLevels.all())
         var window = graph.window(0)
         val target = PalmAction.LEVEL_1
-        val open = pointingHand(panel, .08, action = target, layout = window.layout)
+        val touch = pointingHand(panel, .004, action = target, layout = window.layout)
         val rowHeight = window.layout.heightMeters * LevelMapWindow.ROW_SPACING
-        fun sample(hand: HandLandmarks?, ready: Boolean = true) = controls.update(.025, head, hand, null, panel, window.layout, emptySet(),
-            interactionReady = ready, allowMotion = false, panelHoldDeltaSeconds = .025, allowMapDrag = true,
-            allowPanelDismiss = false).also { window = graph.window(window.firstRow + it.mapDragRows) }
-        fun at(rows: Double, pinching: Boolean = true) =
-            shift(if (pinching) pinch(open) else open, panel.pose.up * (-rows * rowHeight))
-        assertEquals(target, sample(open).hovered)
-        assertEquals(target, sample(at(0.0)).pressed)
-        assertEquals(0, sample(at(.15)).mapDragRows)
-        assertEquals(1, sample(at(.8)).mapDragRows)
-        assertEquals(1, sample(at(1.85), ready = false).mapDragRows)
-        assertEquals(2, window.firstRow)
-        assertEquals(0, sample(at(1.80)).mapDragRows)
-        assertEquals(-1, sample(at(1.1)).mapDragRows)
-        assertEquals(-1, sample(at(.1)).mapDragRows)
-        assertEquals(0, window.firstRow)
-        assertNull(sample(at(0.0, pinching = false)).action)
-        assertNull(sample(open).action)
-        assertEquals(target, sample(pinch(open)).pressed)
-        assertEquals(target, sample(at(.15, pinching = false)).action)
-        sample(pinch(open))
-        assertEquals(-1, sample(at(-.9)).mapDragRows)
-        assertEquals(0, window.firstRow)
-        assertNull(sample(open).action)
-    }
-
-    @Test fun steadyPinchMovesTheMapWhenTheFingertipsTravelAroundAStationaryPalm() {
-        val controls = VrHandControls()
-        val panel = VrHandControls.Panel(checkNotNull(VrTrackingMath.panelPose(reach, head)))
-        val map = LevelDependencyGraph(TutorialLevels.all()).window(0).layout
-        val open = pointingHand(panel, .08, action = PalmAction.LEVEL_1, layout = map)
-        fun sample(hand: HandLandmarks) = controls.update(.025, head, hand, null, panel, map, emptySet(),
-            true, false, .025, allowMapDrag = true, allowPanelDismiss = false)
-        sample(open)
-        sample(pinch(open))
-        var rows = 0
-        for (i in 1..6) {
-            val offset = panel.pose.up * (-.01 * i)
-            rows += sample(pinch(open, offset = offset)).mapDragRows
+        fun sample(rows: Double, lifted: Boolean = false, ready: Boolean = true): VrHandControls.Frame {
+            val hand = shift(touch, panel.pose.up * (-rows * rowHeight) + panel.pose.normal * (if (lifted) .05 else 0.0))
+            val disabled = if (window.firstRow == 0) setOf(PalmAction.PREVIOUS_GROUP) else emptySet()
+            return controls.update(.025, head, hand, null, panel, window.layout, disabled,
+                interactionReady = ready, allowMotion = false, panelHoldDeltaSeconds = .025, allowMapDrag = true,
+                detectMenuMotion = true).also {
+                assertNull(it.action)
+                assertFalse(it.closed)
+                window = graph.window(window.firstRow + it.mapDragRows)
+            }
         }
-        assertEquals(1, rows)
-        assertNull(sample(open).action)
+        assertEquals(target, sample(0.0, lifted = true).hovered)
+        assertEquals(target, sample(0.0).pressed)
+        assertEquals(0, sample(.15).mapDragRows)
+        assertEquals(1, sample(.8).mapDragRows)
+        assertEquals(1, sample(1.85, ready = false).mapDragRows)
+        assertEquals(2, window.firstRow)
+        assertEquals(0, sample(1.80).mapDragRows)
+        assertEquals(-1, sample(1.1).mapDragRows)
+        assertEquals(-1, sample(.1).mapDragRows)
+        assertEquals(0, window.firstRow)
+        sample(0.0, lifted = true)
+        assertEquals(target, sample(0.0).pressed)
+        assertEquals(0, sample(-.9).mapDragRows)
+        assertEquals(1, sample(-.1).mapDragRows)
+        sample(-.1, lifted = true)
     }
 
     @Test fun mapDragsCanStartOnLockedNodesAndInEmptySpaceAndLossCannotBecomeARelease() {
         val panel = VrHandControls.Panel(checkNotNull(VrTrackingMath.panelPose(reach, head)))
         val map = LevelDependencyGraph(TutorialLevels.all()).window(0).layout
         val locked = PalmAction.LEVEL_2
-        val aimed = pointingHand(panel, .08, action = locked, layout = map)
+        val aimed = pointingHand(panel, .05, action = locked, layout = map)
         val empty = shift(aimed, panel.pose.right * (.96 - map.buttons[1].let { (it.left + it.right) * .5 }) * map.widthMeters)
         for (open in listOf(aimed, empty)) {
             val controls = VrHandControls()
             fun sample(hand: HandLandmarks?) = controls.update(.025, head, null, hand, panel, map, setOf(locked),
                 true, false, .025, allowMapDrag = true, allowPanelDismiss = false)
             assertNull(sample(open).hovered)
-            assertNull(sample(pinch(open)).pressed)
-            val dragged = shift(pinch(open), panel.pose.up * -.075)
+            val touch = shift(open, panel.pose.normal * -.046)
+            assertNull(sample(touch).pressed)
+            val dragged = shift(touch, panel.pose.up * -.075)
             assertEquals(1, sample(dragged).mapDragRows)
             assertNull(sample(null).action)
             assertEquals(0, sample(dragged).mapDragRows)
@@ -844,154 +1056,70 @@ class VrHandControlsTest {
         }
     }
 
-    @Test fun dwellUsesTwoFullRealSecondsAndHoldingThroughAPageChangeOrOcclusionNeverRepeats() {
-        val controls = VrHandControls()
-        val panel = VrHandControls.Panel(checkNotNull(VrTrackingMath.panelPose(reach, head)))
-        var spec = layout
-        val hand = pointingHand(panel, .09)
-        val away = shift(hand, panel.pose.right * .10)
-        var elapsed = .025
-        fun sample(input: HandLandmarks?) = controls.update(.05, head, input, null, panel, spec, emptySet(),
-            true, false, elapsed, allowPanelDismiss = false)
-        repeat(80) { assertNull(sample(hand).action) }
-        val fired = sample(hand)
-        assertEquals(target, fired.action)
-        assertTrue(fired.clickedByDwell)
-        assertNull(sample(null).action)
-        controls.resetPanelInput()
-        spec = spec.copy(buttons = spec.buttons.map {
-            if (it.action == target) it.copy(action = PalmAction.BACK) else it
-        })
-        repeat(180) { assertNull(sample(hand).action) }
-        assertNull(sample(pinch(hand)).action)
-        assertNull(sample(hand).action)
-        sample(away)
-        repeat(40) { assertNull(sample(hand).action) }
-        elapsed = 0.0
-        repeat(150) { assertNull(sample(hand).action) }
-        elapsed = .025
-        repeat(40) { assertNull(sample(hand).action) }
-        assertEquals(PalmAction.BACK, sample(hand).action)
-    }
-
-    @Test fun dwellRestartsOnLossDisabledTargetsOrAnotherHandTakingOver() {
-        val controls = VrHandControls()
-        val panel = VrHandControls.Panel(checkNotNull(VrTrackingMath.panelPose(reach, head)))
-        val left = pointingHand(panel, .18)
-        val right = pointingHand(panel, .18, left = false, action = PalmAction.TOGGLE_REFERENCE)
-        fun sample(l: HandLandmarks?, r: HandLandmarks?, disabled: Set<PalmAction> = emptySet()) =
-            controls.update(.05, head, l, r, panel, layout, disabled, true, false, .05, allowPanelDismiss = false)
-        repeat(35) { assertNull(sample(left, null).action) }
-        sample(null, null)
-        assertEquals(0.0, sample(left, null).dwellProgress, 0.0)
-        repeat(30) { assertNull(sample(left, null).action) }
-        repeat(50) { assertNull(sample(left, null, setOf(target)).action) }
-        repeat(25) { assertNull(sample(left, right).action) }
-        repeat(40) { assertNull(sample(null, right).action) }
-        assertEquals(PalmAction.TOGGLE_REFERENCE, sample(null, right).action)
-    }
-
-    @Test fun jitterAlongTheButtonEdgeAndMillimetresOfFingerGapNoiseCanStillDwell() {
-        val controls = VrHandControls()
-        val panel = VrHandControls.Panel(checkNotNull(VrTrackingMath.panelPose(reach, head)))
-        val button = layout.buttons.first()
-        val center = pointingHand(panel, .085)
-        val hand = shift(center, panel.pose.right * (button.width * layout.widthMeters * .5 - .0005))
-        val noise = kotlin.random.Random(775)
-        fun sample(input: HandLandmarks) = controls.update(.02, head, input, null, panel, layout, emptySet(),
-            true, false, .02, allowPanelDismiss = false)
-        assertEquals(target, sample(hand).hovered)
-        val clicks = (1..205).mapNotNull {
-            val translation = panel.pose.right * noise.nextDouble(-.0015, .0015)
-            val gapNoise = panel.pose.up * noise.nextDouble(-.0018, .0018)
-            sample(shift(hand.copy(thumb = hand.thumb.copy(tip = hand.thumb.tip + gapNoise)), translation)).action
-        }
-        assertEquals(listOf(target), clicks)
-    }
-
-    @Test fun slowObliquePinchWithTrackingNoiseAndPartialClosurePreservesTheOriginalButton() {
-        for (side in listOf(false, true)) for (depth in listOf(.09, .22, .38)) {
-            val controls = VrHandControls()
-            val panel = VrHandControls.Panel(checkNotNull(VrTrackingMath.panelPose(reach, head)))
-            val straight = pointingHand(panel, depth, left = side)
-            // Roll the hand about its pointing axis by 37 degrees.
-            fun roll(v: Vec3): Vec3 {
-                val x = v.dot(panel.pose.right)
-                val y = v.dot(panel.pose.up)
-                return panel.pose.right * (.7986 * x - .6018 * y) + panel.pose.up * (.6018 * x + .7986 * y) +
-                    panel.pose.normal * v.dot(panel.pose.normal)
-            }
-            val aim = transform(straight, { straight.index.tip + roll(it - straight.index.tip) }, ::roll)
-            val gap = aim.thumb.tip - aim.index.tip
-            fun sample(input: HandLandmarks) = controls.update(.0125, head, input.takeIf { side }, input.takeUnless { side },
-                panel, layout, emptySet(), true, false, .0125, allowPanelDismiss = false)
-            assertEquals(target, sample(aim).hovered)
-            val noise = kotlin.random.Random(99)
-            var captured = false
-            for (i in 1..130) {
-                val phase = i / 130.0
-                val tip = aim.index.tip - panel.pose.up * (.042 * phase) + panel.pose.right * noise.nextDouble(-.0005, .0005)
-                val distance = gap.length() * (1 - phase) + .029 * phase + noise.nextDouble(-.0004, .0004)
-                val closing = aim.copy(index = aim.index.copy(tip = tip, distal = null),
-                    thumb = aim.thumb.copy(tip = tip + gap * (distance / gap.length())))
-                val frame = sample(closing)
-                assertNull(frame.action)
-                if (frame.pressed != null) {
-                    assertEquals(target, frame.pressed)
-                    captured = true
-                }
-            }
-            assertTrue(captured)
-            assertEquals(target, sample(aim).action)
-        }
-    }
-
-    @Test fun wristLedMapDragSurvivesApertureNoiseAndSingleFrameSeparationWithoutClicking() {
-        val controls = VrHandControls()
-        val panel = VrHandControls.Panel(checkNotNull(VrTrackingMath.panelPose(reach, head)))
+    @Test fun oneFingerOwnsADragEvenWhenTheOtherHandPokesTheFooterOrSwipes() {
+        val panel = VrHandControls.Panel(head.copy(position = reach))
         val map = LevelDependencyGraph(TutorialLevels.all()).window(0).layout
-        val open = pointingHand(panel, .08, action = PalmAction.LEVEL_1, layout = map)
-        fun sample(hand: HandLandmarks) = controls.update(.02, head, hand, null, panel, map, emptySet(),
-            true, false, .02, allowMapDrag = true, allowPanelDismiss = false)
-        repeat(90) { assertNull(sample(open).action) }
-        assertEquals(PalmAction.LEVEL_1, sample(pinch(open)).pressed)
-        var rows = 0
-        for (i in 1..16) {
-            val offset = panel.pose.up * (-.004 * i)
-            val gap = if (i == 8) .052 else if (i % 2 == 0) .020 else .027
-            val frame = sample(pinch(open, offset, gap))
-            assertNull(frame.action)
-            assertEquals(0.0, frame.dwellProgress, 0.0)
-            rows += frame.mapDragRows
-        }
-        assertEquals(1, rows)
-        assertNull(sample(open).action)
-        repeat(110) { assertNull(sample(open).action) }
+        val controls = VrHandControls()
+        fun point(depth: Double, card: Boolean) = pointingHand(panel, depth, left = card,
+            action = if (card) PalmAction.LEVEL_2 else PalmAction.BACK, layout = map)
+        fun sample(left: HandLandmarks, right: HandLandmarks) =
+            controls.update(.05, head, left, right, panel, map, emptySet(), true, false, .05,
+                allowMapDrag = true, detectMenuMotion = true).also { assertNull(it.action); assertFalse(it.closed) }
+        sample(point(.05, true), point(.05, false))
+        val touch = point(.004, true)
+        sample(touch, point(.05, false))
+        val drag = shift(touch, panel.pose.up * -.07)
+        assertEquals(1, sample(drag, point(.004, false)).mapDragRows)
+        val right = openHand(reach, left = false, forwardPalm = true)
+        repeat(8) { sample(drag, shift(right, Vec3(.013 * it, 0.0, 0.0))) }
+        sample(shift(drag, panel.pose.normal * .05), right)
     }
 
-    @Test fun savedRayPinchCanSkipAPokeExerciseFromADistance() {
-        val guide = HandSetup(canSkip = true)
-        assertTrue(guide.apply(VrHandControls.Frame(opened = true)))
-        assertTrue(guide.apply(VrHandControls.Frame(action = PalmAction.CONTEXT, clickedByPinch = true)))
-        assertEquals(HandSetup.Step.POKE, guide.step)
-        val practice = guide.layout()
-        val skip = HandSetup.skipFromPractice
-        val panel = VrHandControls.Panel(checkNotNull(VrTrackingMath.panelPose(reach, head)))
-        val exerciseControls = VrHandControls()
-        val skipControls = VrHandControls()
-        val aim = pointingHand(panel, .24, action = PalmAction.BACK, layout = practice)
-        fun sample(controls: VrHandControls, hand: HandLandmarks, layout: PalmPanelSpec, mode: HandInteractionMode) =
-            controls.update(.025, head, hand, null, panel, layout, emptySet(),
-                true, false, .025, fixedDock = true, interactionMode = mode)
+    @Test fun menuConsumesTheFirstPullAndRequiresARegripEvenAfterNavigationReset() {
+        val controls = VrHandControls()
+        val panel = VrHandControls.Panel(head.copy(position = reach))
+        fun menu(hand: HandLandmarks) = controls.update(.05, head, hand, null, panel, layout,
+            emptySet(), true, false, .05, detectMenuMotion = true)
+        val palm = openHand(reach + Vec3(-.25, 0.0, 0.0), left = true)
+        val grip = fist(palm)
+        assertFalse(menu(palm).closed)
+        assertFalse(menu(grip).closed)
+        assertFalse(menu(shift(grip, Vec3(0.0, 0.0, .006))).closed)
+        val close = menu(shift(grip, Vec3(0.0, 0.0, .025)))
+        assertTrue(close.closed && close.motionDismissed)
+        assertEquals(Vec3.ZERO, close.pullMovement)
+        assertFalse(close.pulling)
+        controls.resetMotion()
+        controls.resetForPage()
+        repeat(5) { assertEquals(Vec3.ZERO, update(controls, left = shift(grip, Vec3(0.0, 0.0, .03 * it))).pullMovement) }
+        update(controls, left = palm)
+        update(controls, left = grip)
+        assertTrue(update(controls, left = shift(grip, Vec3(0.0, 0.0, .04))).pulling)
+    }
 
-        assertNull(sample(exerciseControls, aim, practice, HandInteractionMode.POKE).action)
-        assertEquals(PalmAction.BACK, sample(skipControls, aim, skip, HandInteractionMode.PINCH).hovered)
-        assertNull(sample(exerciseControls, pinch(aim), practice, HandInteractionMode.POKE).action)
-        assertEquals(PalmAction.BACK, sample(skipControls, pinch(aim), skip, HandInteractionMode.PINCH).pressed)
-        val clicked = sample(skipControls, aim, skip, HandInteractionMode.PINCH)
-        assertEquals(PalmAction.BACK, clicked.action)
-        assertFalse(guide.apply(clicked))
-        assertEquals(HandSetup.Step.POKE, guide.step)
+    @Test fun menuAndInGameSettingsConsumeASwipeUntilReleaseButWelcomeAndTrainingDoNot() {
+        for (type in 0..3) {
+            val controls = VrHandControls()
+            val panel = VrHandControls.Panel(head.copy(position = reach))
+            val hand = openHand(reach, left = false, forwardPalm = true)
+            fun moved(x: Double) = shift(hand, Vec3(x, 0.0, 0.0))
+            val spec = if (type == 2) PalmPanelLayout.settings else layout
+            fun menu(right: HandLandmarks) = controls.update(.05, head, null, right, panel, spec, emptySet(),
+                true, false, .05, allowPanelDismiss = type != 1, fixedDock = type == 2, detectMenuMotion = type != 3)
+            repeat(5) { assertFalse(menu(hand).closed) }
+            val frame = menu(moved(.04))
+            val inGame = type == 0 || type == 2
+            assertEquals(inGame, frame.motionDismissed)
+            assertEquals(inGame, frame.closed)
+            assertFalse(frame.rotation.active)
+            if (!inGame) continue
+            controls.resetMotion()
+            controls.resetForPage()
+            repeat(8) { assertFalse(update(controls, right = moved(.04 + .012 * it)).rotation.active) }
+            update(controls, right = fist(hand))
+            repeat(5) { update(controls, right = hand) }
+            assertTrue(update(controls, right = moved(.04)).rotation.active)
+        }
     }
 
     private fun update(

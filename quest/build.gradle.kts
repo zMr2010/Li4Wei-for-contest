@@ -12,10 +12,11 @@ android {
 
     defaultConfig {
         applicationId = "com.fourthward.game.quest"
+        testInstrumentationRunner = "com.fourthward.game.vr.GameProbe"
         minSdk = 32
         targetSdk = 34
-        versionCode = 8
-        versionName = "1.0.2"
+        versionCode = 18
+        versionName = "1.7.0"
 
         ndk { abiFilters.add("arm64-v8a") }
         externalNativeBuild {
@@ -24,6 +25,8 @@ android {
     }
 
     sourceSets {
+        // The side-by-side debug build also runs on PICO and needs its hand permission.
+        named("debug") { manifest.srcFile("src/release/AndroidManifest.xml") }
         named("main") {
             java.srcDirs(
                 gameSources.dir("main/java/com/fourthward/game/core"),
@@ -43,7 +46,7 @@ android {
     }
     kotlinOptions { jvmTarget = "11" }
     buildFeatures { prefab = true }
-    androidResources { noCompress += "m4a" }
+    androidResources { noCompress += listOf("m4a", "mp4") }
     externalNativeBuild {
         cmake {
             path = gameSources.file("main/cpp/CMakeLists.txt").asFile

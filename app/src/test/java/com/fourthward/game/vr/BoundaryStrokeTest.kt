@@ -119,6 +119,8 @@ class BoundaryStrokeTest {
         assertEquals(3, room.pointCount)
         update(null)
         update(corners[2])
+        assertTrue(stroke.message!!.contains("末端接画"))
+        assertEquals(3,room.pointCount)
         assertFalse(stroke.captured)
         assertFalse(stroke.canConfirm)
         assertFalse(room.ready)
@@ -205,5 +207,59 @@ class BoundaryStrokeTest {
         assertTrue(sample(right = hand(a, .057)))
         assertFalse(sample(right = hand(a, .080)))
         assertEquals(1.0, room.clearance(head), .001)
+    }
+
+    @Test fun longDropoutNeedsANewPressButPreservesTheTraceUntilReplaced() {
+        fun step(point:Vec3?,down:Boolean=true,dt:Double=.014) =
+            stroke.update(listOf(point?.let { BoundaryStroke.Pointer(it,down) }),head,.0,dt)
+        step(corners[0],false)
+        step(corners[0]); step(corners[1])
+        step(null,dt=.41)
+        assertFalse(stroke.captured)
+        assertEquals(2,room.pointCount)
+        step(corners[2])
+        assertFalse(stroke.captured)
+        step(corners[1],false); step(corners[1])
+        assertEquals(2,room.pointCount)
+        step(corners[2]); step(corners[2],false)
+        assertTrue(room.canResume)
+        step(corners[2]); step(corners[3])
+        assertTrue(step(corners[0],false))
+        assertEquals(1.0,room.clearance(head),.0001)
+        room.clear()
+        step(corners[0],false); step(corners[0]); step(corners[1]); step(corners[1],false)
+        step(corners[3])
+        assertEquals(1,room.pointCount)
+        assertFalse(room.ready)
+    }
+
+    @Test fun visibleThumbAndIndexUpdateTheFloorTipOnTheFirstSmallMotion() {
+        val hidden=Vec3(Double.NaN,Double.NaN,Double.NaN)
+        val gone=FingerLandmarks(hidden,hidden,hidden)
+        for (side in 0..1) for (hz in listOf(60,72,90,120)) {
+            stroke.reset()
+            val dt=1.0/hz
+            fun tick(offset:Double,pressed:Boolean,missingThumb:Boolean=false) {
+                val at=corners.first()+Vec3(offset,.0,.0)
+                val h=hand(at,pressed)
+                val partial=h.copy(palm=hidden,wrist=hidden,thumb=if(missingThumb) gone else h.thumb,
+                    middle=gone,ring=gone,little=gone)
+                val point=stroke.pointer(partial,side,head,dt,.0)
+                stroke.update(listOf(point),head,.0,dt)
+                if(missingThumb) assertNull(point) else assertEquals(at.x,stroke.cursor!!.x,1e-8)
+            }
+            tick(.0,false)
+            tick(.0,true)
+            tick(.008,true)
+            assertTrue(stroke.captured)
+            assertEquals(1,room.pointCount)
+            tick(.022,true)
+            assertEquals(2,room.pointCount)
+            tick(.029,false,true)
+            assertFalse(room.ready)
+            tick(.039,true)
+            assertTrue(stroke.captured)
+            assertFalse(room.ready)
+        }
     }
 }

@@ -22,6 +22,8 @@ internal object WelcomeRouteArt {
         Ink.text(c, "Li4Wei", 4f, 159f, latin)
         val x = 4f + latin.measureText("Li4Wei") + 17f
         c.drawRect(x, 145f, x + 39f, 155f, paint(colors.accent))
+        val title = "轻触关卡，收回手指进入"
+        Ink.text(c, title, x + 56f, 159f, Ink.paint(26f, colors.ink))
     }
 
     fun board(c: Canvas, state: VrPanelState, map: VrLevelMapState) {
@@ -56,16 +58,22 @@ internal object WelcomeRouteArt {
         val end = railBottom - map.firstRow * pitch
         c.drawRect(railX - 1f, end - map.visibleRows * pitch, railX + 3f, end, paint(colors.muted))
         val selected = state.hoveredAction?.let(state::levelItem)
-        val hint = when {
-            state.hoveredAction == PalmAction.DRAW_AREA -> "重新绘制本次游戏的活动区。"
+        val hint = state.header ?: when {
+            state.hoveredAction == PalmAction.HOME -> "回到主页，选择开始或继续游戏。"
+            state.hoveredAction == PalmAction.SETTINGS -> "可重新绘制活动区或清空本机游戏数据。"
             selected != null && !selected.unlocked -> "${selected.code}  ${selected.lockedReason}"
+            selected?.returnsToAttempt == true -> "${selected.code}  ${selected.title} · 返回本关，保留进度"
             selected != null -> "${selected.code}  ${selected.title} · ${if (selected.completed) "可重玩" else "可进入"}"
-            state.debugMode -> "↑ ↓ 浏览路线"
-            else -> "捏住路线，上下移动手部浏览"
+            state.controllerMode -> "选择「前序」或「后续」浏览路线"
+            else -> "食指贴住路线，上下滑动浏览"
         }
-        val footer = if (state.debugMode) "数字键选关   ·   Tab 切换   ·   Enter 确认"
-            else state.interactionHint
-        Ink.text(c, hint, 18f, height - 74f, Ink.paint(15f, colors.muted), width - 36f)
+        Ink.fitLine(c, hint, 18f, height - 74f, width - 36f, Ink.paint(15f, colors.muted))
+        val footer = when {
+            state.header != null && state.controllerMode -> "选择「前序」或「后续」浏览路线"
+            state.header != null -> "食指贴住路线，上下滑动浏览"
+            state.controllerMode -> state.interactionHint
+            else -> "轻戳关卡，收回食指确认"
+        }
         Ink.text(c, footer, 18f, height - 4f, Ink.paint(14f, colors.muted), width - 36f)
     }
 
@@ -74,6 +82,7 @@ internal object WelcomeRouteArt {
         val item = state.levelItem(action)
         val disabled = action in state.disabled || item?.unlocked == false
         val focused = !disabled && state.hoveredAction == action
+        val inspecting = item?.unlocked == false && state.hoveredAction == action
         val pressed = !disabled && state.pressedAction == action
         val primary = action == PalmAction.CONTEXT
         val selected = focused || item?.current == true && !disabled
@@ -90,16 +99,17 @@ internal object WelcomeRouteArt {
             else -> colors.ink
         }
         val outline = when {
-            focused || pressed -> colors.ink
+            focused || pressed || inspecting -> colors.ink
             disabled -> colors.line
             else -> colors.muted
         }
         val shape = Ink.cutShape(width, height, if (item != null) 6f else 3f)
         c.drawPath(shape, paint(fill))
-        c.drawPath(shape, paint(outline).apply { style = Paint.Style.STROKE; strokeWidth = if (focused) 3f else 1.5f })
+        c.drawPath(shape, paint(outline).apply { style = Paint.Style.STROKE; strokeWidth = if (focused || inspecting) 3f else 1.5f })
         if (item != null) {
             val codeInk = if (selected && !pressed && state.theme == UiThemeMode.LIGHT) colors.accent else fg
             Ink.text(c, item.code, 9f, 19f, Ink.paint(18f, codeInk, true, true))
+            if (item.returnsToAttempt) Ink.text(c, "返回", 52f, 19f, Ink.paint(15f, fg, true))
             Ink.status(c, width - 14f, 13f, 12f, if (item.completed) 2 else if (item.unlocked) 1 else 0, fg)
             val title = item.title.substringAfter(" · ", item.title)
             val type = Ink.paint(18f, fg, bold = !disabled)
@@ -117,7 +127,8 @@ internal object WelcomeRouteArt {
         val label = when (action) {
             PalmAction.CONTEXT -> state.startLabel.orEmpty()
             PalmAction.BACK -> "返回"
-            PalmAction.DRAW_AREA -> return Ink.center(c, "绘制活动区", width * .5f, height * .5f,
+            PalmAction.HOME -> return Ink.home(c, fg, width, height)
+            PalmAction.SETTINGS -> return Ink.center(c, "设置", width * .5f, height * .5f,
                 Ink.paint(17f, fg, true), width - 6f)
             PalmAction.TOGGLE_THEME -> return Ink.themeSwitch(c, state.theme, fg, width, height)
             PalmAction.PREVIOUS_GROUP -> "前序"

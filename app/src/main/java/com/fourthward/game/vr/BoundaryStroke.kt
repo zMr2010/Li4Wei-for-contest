@@ -44,10 +44,8 @@ internal class BoundaryStroke(private val contour: RoomContour) {
     }
 
     fun pointer(hand: HandLandmarks?, side: Int, head: Vec3, dt: Double, floor: Double): Pointer? {
-        val contact = optical[side].update(hand, dt) ?: return null
-        if (contact.gripping) return null
-        val tip = contact.hand.index.tip
-        return Pointer(RoomContour.floorTarget(tip, tip - head, floor), contact.pinching)
+        val (tip, down) = FloorInk.tip(optical[side], hand, dt) ?: return null
+        return Pointer(RoomContour.floorTarget(tip, tip - head, floor), down)
     }
 
     fun controller(data: FloatArray, side: Int, floor: Double): Pointer? {
@@ -88,7 +86,9 @@ internal class BoundaryStroke(private val contour: RoomContour) {
             }
             source = pressedSource
             preferred = source
-            contour.begin(floor)
+            // A clean release or a long occlusion keeps the visible draft. Only a fresh
+            // press by its end can extend it. Starting elsewhere deliberately replaces it.
+            if (!contour.canResumeAt(checkNotNull(points[source]?.target))) contour.begin(floor)
             message = null
         }
         val current = points.getOrNull(source)
@@ -105,7 +105,7 @@ internal class BoundaryStroke(private val contour: RoomContour) {
         val target = current.target
         if (!current.pressed) {
             if (contactLost) {
-                discardInterrupted()
+                leaveDraft()
                 return false
             }
             // Finger opening can shift the pointing ray off the floor. A valid release still
@@ -115,7 +115,11 @@ internal class BoundaryStroke(private val contour: RoomContour) {
             source = -1
             clearInterruption()
             val accepted = contour.finish(head)
-            message = if (accepted) null else contour.error
+            message = when {
+                accepted -> null
+                contour.canResume -> RESUME_HINT
+                else -> contour.error
+            }
             return accepted
         }
         if (target == null) {
@@ -123,7 +127,7 @@ internal class BoundaryStroke(private val contour: RoomContour) {
             return false
         }
         if (interrupted && !contour.resumesNear(target)) {
-            discardInterrupted()
+            leaveDraft()
             return false
         }
         clearInterruption()
@@ -145,13 +149,17 @@ internal class BoundaryStroke(private val contour: RoomContour) {
         interrupted = true
         contactLost = contactLost || lostSource
         if (elapsedSeconds.isFinite() && elapsedSeconds > 0.0) pausedSeconds += elapsedSeconds
-        if (pausedSeconds > MAX_GAP_SECONDS) discardInterrupted()
+        if (pausedSeconds > MAX_GAP_SECONDS) leaveDraft()
         else message = "追踪暂时中断。保持捏合或按住扳机，指回画线末端。"
     }
 
-    private fun discardInterrupted() {
-        reset()
-        message = "画线中断。松手后重新指向地面画一圈。"
+    private fun leaveDraft() {
+        source = -1
+        cursor = null
+        released.fill(false)
+        optical.forEach { it.reset() }
+        clearInterruption()
+        message = if (contour.canResume) RESUME_HINT else contour.error
     }
 
     private fun clearInterruption() {
@@ -161,6 +169,7 @@ internal class BoundaryStroke(private val contour: RoomContour) {
     }
 
     private companion object {
-        const val MAX_GAP_SECONDS = .4
+        const val MAX_GAP_SECONDS = FloorInk.TRACKING_GRACE
+        const val RESUME_HINT = "松手后从画线末端接画，换个位置起笔可重画。"
     }
 }

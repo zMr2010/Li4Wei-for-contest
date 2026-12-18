@@ -5,6 +5,8 @@ Set FISH_API_KEY in the environment. No key is stored in the APK or manifest.
 Preview: --reference-id VOICE_ID --step l3_closed --output work/fish-preview
 Add --dry-run to inspect requests without a key or network access. --check checks
 the selected output without credentials. Full generation defaults to APK assets.
+Updating a stereo bank uses master_narration.py (numpy, scipy, pyloudnorm,
+ffmpeg and ffprobe) on new takes only. Cached audio is never reprocessed.
 The default model is explicitly s2.1-pro-free; errors never retry or select a paid model.
 API: https://docs.fish.audio/api-reference/endpoint/openapi-v1/text-to-speech
 """
@@ -118,6 +120,20 @@ def cached(entry, step, text, output, config):
             entry.get("requestSha256") == request_hash(synthesis_text, config))
 
 
+def check_local_take(entry, step, text, output, voice):
+    # The corrected box walkthrough uses the offline administrator.
+    # They have local synthesis settings, never an invented Fish request hash.
+    reference = shared.ROOT / "tools/voice-reference/l3_blocked.m4a"
+    if (not re.fullmatch(r"l3_(rotate_back|return|ready)", step)
+            or entry.get("engine") != "mlx-audio" or voice.get("engine") != "mlx-audio"
+            or not voice.get("model") or voice.get("reference") != {
+                "file": "tools/voice-reference/l3_blocked.m4a", "sha256": shared.digest(reference.read_bytes())}
+            or entry.get("spokenText") != text or entry.get("text") != text
+            or not isinstance(entry.get("seed"), int) or not 0 < entry.get("temperature", 0) <= 2
+            or not shared.valid_entry(entry, step, shared.digest(text.encode()), output)):
+        raise ValueError(f"Local voice metadata or audio mismatch for {step}")
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source", type=Path, default=shared.SOURCE)
@@ -145,56 +161,81 @@ def main(argv=None):
             raise ValueError("This output was not generated with Fish Audio")
         config = {k: previous[k] for k in ("model", "voice", "direction", "speed")}
         old = {clip["id"]: clip for clip in previous["clips"]}
-        if any(not cached(old[step], step, text, output, config) for step, text in entries):
-            raise ValueError("Fish Audio request provenance does not match the manifest")
-        print(f"Verified {len(entries)} Fish Audio clips, canonical text, audio hashes, and request provenance")
+        local = 0
+        for step, text in entries:
+            if old[step].get("engine") == "mlx-audio":
+                check_local_take(old[step], step, text, output, previous.get("localVoice", {}))
+                local += 1
+            elif not cached(old[step], step, text, output, config):
+                raise ValueError("Fish Audio request provenance does not match the manifest")
+        print(f"Verified {len(entries)-local} Fish Audio and {local} local clips against canonical text and audio hashes")
         return
     config = config_from(args)
     if not math.isfinite(args.timeout) or not 1 <= args.timeout <= 180:
         raise ValueError("--timeout must be between 1 and 180 seconds")
     old = {clip["id"]: clip for clip in previous.get("clips", [])} if previous.get("engine") == "Fish Audio" else {}
-    pending = [(step, text) for step, text in entries if not cached(old.get(step, {}), step, text, output, config)]
+    local = {key for key, entry in old.items() if entry.get("engine") == "mlx-audio"}
+    for step, text in entries:
+        if step in local:
+            check_local_take(old[step], step, text, output, previous.get("localVoice", {}))
+    pending = [(step, text) for step, text in entries
+               if step not in local and not cached(old.get(step, {}), step, text, output, config)]
     if args.dry_run:
         print(json.dumps({"endpoint": ENDPOINT, "model": config["model"], "output": str(output),
-            "requests": [{"id": step, "cached": (step, text) not in pending,
-                          "body": request_data(text, config)} for step, text in entries]}, ensure_ascii=False, indent=2))
+                "requests": [{"id": step, "cached": (step, text) not in pending,
+                          "body": request_data(text, config)} for step, text in entries if step not in local]}, ensure_ascii=False, indent=2))
         return
     if not pending:
-        print(f"Ready: {len(entries)} cached Fish Audio narration clips")
+        print(f"Ready: {len(entries)} cached narration clips")
         return
     key = os.environ.get("FISH_API_KEY", "").strip()
     if not key:
         raise ValueError("Set FISH_API_KEY in your local environment before generation; --dry-run needs no key")
     if not key.isascii() or any(character.isspace() for character in key):
         raise ValueError("FISH_API_KEY must be a single ASCII token without whitespace")
-    if sys.platform != "darwin" or not all(shutil.which(tool) for tool in ("afconvert", "afinfo")):
-        raise ValueError("M4A generation currently requires macOS afconvert and afinfo")
+    stereo = output == shared.OUTPUT.resolve() or "stereo" in previous.get("format", "")
+    if stereo:
+        if not all(shutil.which(tool) for tool in ("ffmpeg", "ffprobe")):
+            raise ValueError("Stereo generation requires ffmpeg and ffprobe")
+        from master_narration import FORMAT as encoding, master_clip
+    else:
+        if sys.platform != "darwin" or not all(shutil.which(tool) for tool in ("afconvert", "afinfo")):
+            raise ValueError("Mono generation requires macOS afconvert and afinfo")
+        encoding = "AAC-LC, mono, 128 kbit/s, M4A"
     clips = []
     # Stage all responses before changing the selected output. Failed requests preserve old assets.
     with tempfile.TemporaryDirectory(prefix="li4wei-fish-") as temporary:
         temporary = Path(temporary)
         for step, text in entries:
-            if cached(old.get(step, {}), step, text, output, config):
+            if step in local or cached(old.get(step, {}), step, text, output, config):
                 clips.append(old[step]); continue
             data = fetch_audio(text, config, key, args.timeout)
             data, _ = validated_wav(data)
             wav, encoded = temporary / (step + ".wav"), temporary / (step + ".m4a")
             wav.write_bytes(data)
-            shared.run(["afconvert", "-f", "m4af", "-d", "aac", "-b", "128000", str(wav), str(encoded)])
-            info = shared.run(["afinfo", str(encoded)])
-            duration = re.search(r"estimated duration:\s*([\d.]+)\s*sec", info)
-            if not duration or float(duration[1]) <= .25 or "aac" not in info or encoded.stat().st_size <= 4096:
+            if stereo:
+                # A partial update must use the same processing as the cached lessons.
+                seconds = master_clip(wav, encoded, "narration")
+            else:
+                shared.run(["afconvert", "-f", "m4af", "-d", "aac", "-b", "128000", str(wav), str(encoded)])
+                info = shared.run(["afinfo", str(encoded)])
+                duration = re.search(r"estimated duration:\s*([\d.]+)\s*sec", info)
+                seconds = float(duration[1]) if duration and "aac" in info else 0.0
+            if seconds <= .25 or encoded.stat().st_size <= 4096:
                 raise RuntimeError(f"Invalid encoded narration for {step}")
             data = encoded.read_bytes()
             clips.append({"id": step, "textSha256": shared.digest(text.encode()), "audioSha256": shared.digest(data),
-                          "requestSha256": request_hash(text, config), "durationSeconds": round(float(duration[1]), 6), "bytes": len(data)})
-            print(f"Prepared {step}: {float(duration[1]):.2f}s", flush=True)
+                          "requestSha256": request_hash(text, config), "durationSeconds": round(seconds, 6), "bytes": len(data)})
+            print(f"Prepared {step}: {seconds:.2f}s", flush=True)
         try:
             source_name = str(source.relative_to(shared.ROOT))
         except ValueError:
             source_name = str(source)
         manifest = {"source": source_name, "engine": "Fish Audio", "endpoint": ENDPOINT, **config,
-                    "format": "AAC-LC, mono, 128 kbit/s, M4A", "clips": clips}
+                    "format": encoding, "clips": clips}
+        if local:
+            manifest["localVoice"] = previous["localVoice"]
+            manifest["voiceTargetLufs"] = previous["voiceTargetLufs"]
         output.mkdir(parents=True, exist_ok=True)
         for step, _ in pending:
             # Sibling temporary files keep replacement atomic even when /tmp is on another volume.
@@ -207,7 +248,7 @@ def main(argv=None):
             staged.write("\n")
             staged_name = staged.name
         os.replace(staged_name, manifest_path)
-    print(f"Ready: {len(clips)} offline Fish Audio narration clips")
+    print(f"Ready: {len(clips)} offline narration clips")
 
 
 if __name__ == "__main__":

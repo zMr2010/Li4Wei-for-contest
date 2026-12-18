@@ -7,17 +7,33 @@ import kotlin.math.PI
 class TutorialLevelsTest {
     private fun thirdLevel() = FourthwardGame(listOf(TutorialLevels.all()[2]))
 
-    @Test fun eachTutorialHasGuidanceASafeSpawnAndOnlyNavigationLevelsHaveAFlag() {
+    @Test fun eachLevelHasGuidanceASafeSpawnAndOnlyNavigationWorldsContainAFlag() {
         val levels = TutorialLevels.all()
-        assertEquals(15, levels.size)
-        assertEquals(15, levels.map { it.id }.toSet().size)
+        assertEquals(14, levels.size)
+        assertEquals(14, levels.map { it.id }.toSet().size)
+        assertTrue(levels.take(10).none { it.fold != null })
+        assertEquals(FoldPuzzles.all, levels.drop(10).map { it.fold })
         for (level in levels) {
             assertTrue(level.title.isNotBlank() && level.instruction.isNotBlank() && level.hint.isNotBlank())
             assertEquals("goal", level.goal.id)
-            if (level.geometryTopic == null && level.motionTopic == null) assertTrue(level.world.spheres.contains(level.goal))
+            if (level.geometryTopic == null)
+                assertTrue(level.world.spheres.contains(level.goal))
             else assertTrue(level.world.spheres.none { it.id == level.goal.id })
             assertTrue(level.expedition != null || (level.start - level.goal.center).length() > level.goal.radius)
             val game = FourthwardGame(listOf(level))
+            val fold = level.fold
+            if (fold != null) {
+                assertEquals(fold.id, level.id)
+                assertEquals(fold.title, level.title)
+                assertEquals(fold.start, game.foldRun!!.at)
+                assertEquals(level.start, FoldWorld.center(fold, fold.start))
+                assertEquals(FoldWorld.goal(fold), level.goal)
+                assertEquals(level.start, game.playerFootWorld())
+                assertTrue(game.world.boxes.any { it.solid })
+                assertFalse(game.locomotionLocked)
+                assertFalse(game.goalReady)
+                assertFalse(game.flipFold())
+            }
             assertFalse(game.updateTrackedHead(Vec3(0.0, 1.65, 0.0)).blocked)
             assertFalse(game.completed)
         }

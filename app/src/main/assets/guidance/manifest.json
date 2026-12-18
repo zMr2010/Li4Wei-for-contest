@@ -4,136 +4,204 @@
   "engine": "mlx-audio",
   "model": "mlx-community/Qwen3-TTS-12Hz-0.6B-Base-8bit",
   "reference": {
-    "file": "narration/l3_blocked.m4a",
+    "file": "tools/voice-reference/l3_blocked.m4a",
     "sha256": "e1e202fdf40d387dc5530fa6649eb2fcecabb75c463eee828ea3eed6d24b97ff"
   },
   "encoding": {
     "codec": "AAC-LC",
-    "nominalBitrateKbps": 128,
-    "channels": 1,
-    "sampleRateHz": 44100
+    "nominalBitrateKbps": 192,
+    "channels": 2,
+    "sampleRateHz": 48000
   },
   "clips": [
     {
       "clip": "guide_walk_flag",
       "file": "guide_walk_flag.m4a",
-      "durationSeconds": 8.6,
-      "sha256": "a13fdfce28c6c87f438f81017cf736efea3a60261fa55562d591a9e0e7af8016",
-      "text": "你面前的就是我们要找的目标。直接走过去，或者用手把它拉过来。手向前抓握，然后收回，就是拉的动作。",
-      "textSha256": "f85b5d1b01a43470b8ae0154125f7384afb2ea18817ca86d3aa9c40ee878abfe"
+      "durationSeconds": 6.105333,
+      "sha256": "a77c10c4ed991e4e91b6e3fcdf16082953f38900c23991929266b6cc1bb86ff4",
+      "text": "看着青色的旗子。张开手向前伸，握拳，轻轻往回拉。第一步，慢慢来。",
+      "textSha256": "76d4fe7ab04dc762eca12ae7fdf12f68c8391253ac0cf94d25b7ca857ab34f51",
+      "seed": 2111,
+      "temperature": 0.62,
+      "spokenText": "看着青色的旗子。张开手向前伸，握拳，轻轻往回拉。第一步，慢慢来。"
     },
     {
       "clip": "guide_turn_search",
       "file": "guide_turn_search.m4a",
-      "durationSeconds": 7.7,
-      "sha256": "68c7bca6711a04a90dfd64a7302833e9a580e179f9d8cbe36328c1a1ae426fdd",
-      "text": "看不见旗子了吧？我教你怎么四维旋转。掌心向前，手臂向前直伸，尝试左右移动你的手。",
-      "textSha256": "e532b582ab965dff151f3ab574937de3f8298a1b3d4e182c7a272a5ff0d80704"
+      "durationSeconds": 7.473792,
+      "sha256": "2f6e7e2606d50ad93f4dd854bc61edd8f9d44c2b96723c0ecb23f83014ff7736",
+      "text": "还没看到金旗吗？张开右手向前伸，掌心朝前。左右平移右手，转动切片找找看。",
+      "textSha256": "cbc3f599c87d40cc81e87dfc237ec5c1afa7982e073c7c7df5a6e6c20bbc8344",
+      "seed": 1313,
+      "temperature": 0.62,
+      "spokenText": "还没看到金旗吗？张开右手向前伸，掌心朝前。左右平移右手，转动切片找找看。"
     },
     {
       "clip": "guide_turn_palm",
       "file": "guide_turn_palm.m4a",
-      "durationSeconds": 2.3,
-      "sha256": "91e0fae55a2521a62108a168b453131a9f3cf670b94e8e64e52fa0866aa3f7d2",
-      "text": "你的掌心方向不对，是向前。",
-      "textSha256": "846e9fb0d6f5ca2622be1e651658caad213e4cfde4f5474fc5ab40fc1391da98"
+      "durationSeconds": 5.184417,
+      "sha256": "b0f5422aa035011699aae64b1b18fa55a10f39eba87944b8f086c301a9425da4",
+      "text": "右手张开，手背朝自己，掌心朝前。来，再试一次。",
+      "textSha256": "2ccd2ed6a3253ea2cce1a8e6ee94c58ce757fcbac528ade669c88ea3bb314596",
+      "seed": 1314,
+      "temperature": 0.62,
+      "spokenText": "右手张开，手背朝自己，掌心朝前。来，再试一次。"
     },
     {
       "clip": "guide_turn_overshot",
       "file": "guide_turn_overshot.m4a",
-      "durationSeconds": 2.08,
-      "sha256": "89e56cc9b02808f8d2c4a834b1a70329d89632a659a4bf71b4d70d1672561628",
-      "text": "转过头了，往回转一点。",
-      "textSha256": "8a5a75d7133866125d43162030012a480d85d1d09bceed941c188fcdf001f09d"
+      "durationSeconds": 2.98575,
+      "sha256": "0a7701bc1e8be4cead9b122e840eb0e135d3264550d5cf64d5b567a611c68081",
+      "text": "刚才那一闪就是它！慢慢往回转一点。",
+      "textSha256": "0e2f58565a6ab8d4f5ff23cbcfba280334f5ae259b98526ff5fc5f5cc16eaab5",
+      "spokenText": "刚才那一闪就是它！慢慢往回转一点。",
+      "temperature": 0.62,
+      "seed": 1315
     },
     {
       "clip": "guide_turn_approach",
       "file": "guide_turn_approach.m4a",
-      "durationSeconds": 1.89,
-      "sha256": "d6a7459e4117acd4f6575a793c02d3ceb5683a766dbd1863a22768c334f63843",
-      "text": "对，走过去就可以了。",
-      "textSha256": "09c895a8c7142d3f859b1aaf5b72efe69bc84a9cfc23f74a5b58642bb028d512"
+      "durationSeconds": 3.514958,
+      "sha256": "32ba6808fe033c39db48bdf97bfe9b7d43c531cf9e5519e36762640bcf2b6043",
+      "text": "对，就是它！保持这个角度，走过去吧。",
+      "textSha256": "a68216f8b6e16766a8dba6fa768bea2b75c930814921503e16318724871e6ea2",
+      "spokenText": "对，就是它！保持这个角度，走过去吧。",
+      "temperature": 0.62,
+      "seed": 1316
     },
     {
       "clip": "guide_wall_front",
       "file": "guide_wall_front.m4a",
-      "durationSeconds": 2.85,
-      "sha256": "22cdd4744e6527fff001c6ad633707df48f5351a943304ac54434855a80287e2",
-      "text": "这么高的墙，两边走走看看能不能过去。",
-      "textSha256": "c62d592544acd102e930e63bcfc79ccb56621125185a4a48d0e47e9373728dbb"
+      "durationSeconds": 5.494792,
+      "sha256": "f38c8c8bed585553f029faabeeba6375ac878bd35522cebb7efaa2614d37134a",
+      "text": "绿旗被六面墙围住了。先别往前走，转动切片，咱们从墙外找条路。",
+      "textSha256": "0894703712ad7e06695aeec8f5707b2c827470e89c3847cece85752f88fd0aa5",
+      "seed": 1310,
+      "temperature": 0.62,
+      "spokenText": "绿旗被六面墙围住了。先别往前走，转动切片，咱们从墙外找条路。"
     },
     {
       "clip": "guide_wall_side",
       "file": "guide_wall_side.m4a",
-      "durationSeconds": 3.65,
-      "sha256": "eb054e83b74343ce0a08baa09856d3d4dbb957c50f8f85ee6240b0129a680548",
-      "text": "坏了……这下旗子好像是在这个大盒子里面。",
-      "textSha256": "4043e72080f23e1f463ab7ead1db271219166f5a66f9085d3003601453623c70"
+      "durationSeconds": 5.689167,
+      "sha256": "29bcf81a331f91c848ebc428307e2a55eeebe10fd5caae882cd771f3872b1c7d",
+      "text": "这一面也没有门。你在盒子外面，绿旗在里面。看下方，我给你指路。",
+      "textSha256": "9b6fd5be3e045221de67e8197db7adfa10ba3db065c1ebff50c054bb41c901de",
+      "seed": 1311,
+      "temperature": 0.62,
+      "spokenText": "这一面也没有门。你在盒子外面，绿旗在里面。看下方，我给你指路。"
     },
     {
       "clip": "guide_wall_rotate",
       "file": "guide_wall_rotate.m4a",
-      "durationSeconds": 2.28,
-      "sha256": "99fde86cac3bad5c5235d0e9c396a4ca049570f905b8e5411169deed10cbdbd7",
-      "text": "对，看来你掌握得很不错。",
-      "textSha256": "426c097683ff20cf1682efccbed0e241fec1cdce0f14ba9fcd280b0cdb764ce0"
+      "durationSeconds": 5.361708,
+      "sha256": "1742ec9d429599027099ef7d1143ca905cd327cf8ebe6260cbccf4c741e246b2",
+      "text": "先停下。墙和旗都看不见了？我还在。看下方的指引。",
+      "textSha256": "401385ede1defa60765f223b8aacb4f796fdd105f5a2cd5bb0992bee42519745",
+      "seed": 1320,
+      "temperature": 0.62,
+      "spokenText": "先停下。墙和旗都看不见了？我还在。看下方的指引。"
     },
     {
       "clip": "guide_wall_sandbox",
       "file": "guide_wall_sandbox.m4a",
-      "durationSeconds": 3.53,
-      "sha256": "1233d214575d3f323d034a6e0ee52dfd5e15cef441ec7f5d9b5ff02926a22e7a",
-      "text": "你可以看看视线下方的教程，这也许对你有帮助。",
-      "textSha256": "49e1369946a9ea15a81e0b6d3237031eb14ce1f0fce2bdf8e2b8abdf11ebfa27"
+      "durationSeconds": 5.010708,
+      "sha256": "e3effa708688966711e0428ca5ff9e95295949807c9279ac7ba7ab8c3e5c562d",
+      "text": "这一步确实不容易。低头打开三维教程，看看那个小人是怎么绕过去的。",
+      "textSha256": "ad3f22a6c89c47014dc30b504716979606b49bceb33fdde32ca64992be15ab46",
+      "spokenText": "这一步确实不容易。低头打开三维教程，看看那个小人是怎么绕过去的。",
+      "temperature": 0.62,
+      "seed": 1319
     },
     {
       "clip": "guide_wall_flag",
       "file": "guide_wall_flag.m4a",
-      "durationSeconds": 5.31,
-      "sha256": "9d37bb6094d08d0f881da80a9b66140518d38c9efab4aa3751f81d60dcaa79cb",
-      "text": "完美，你看来已经熟练掌握了如何探索四维空间。我们就靠你了！",
-      "textSha256": "c8cd97260f15f87a23df57458a75f3f2e1d287b5f2a2aa3153688e3c133bb72c"
+      "durationSeconds": 4.698167,
+      "sha256": "a41e1e005e3b429ba812f2bdbf4c3189ec472658ef03508b554e30123fdf4826",
+      "text": "你绕进去了！六面墙，一面都没穿过。绿旗就在你身边了。",
+      "textSha256": "f07f75ec3ffa7aa34c6dc4cb33f27bdc6142f9343939b7a5f9f9a7eef9aa2319",
+      "seed": 1312,
+      "temperature": 0.62,
+      "spokenText": "你绕进去了！六面墙，一面都没穿过。绿旗就在你身边了。"
     },
     {
       "clip": "guide_sphere_start",
       "file": "guide_sphere_start.m4a",
-      "durationSeconds": 7.8,
-      "sha256": "577b141c0138b817a98b9886c5a8d3a8f061b6572de5f97d9ba102a091ace229",
-      "text": "看看眼前的小球。转到四十五度，看看它会变多大，再转到一百三十五度，观察它什么时候消失。",
-      "textSha256": "281b728faf4e59e8de46f81415adcab82cc4dd5546fd7c940ba478fb02a373cf"
+      "durationSeconds": 8.416875,
+      "sha256": "4d39912a9502c0445b625994f52217550353721876968c36cd813e5b42113d17",
+      "text": "还记得那天有人喊，球在变大吗？看看眼前的小球，转到四十五度，再转到一百三十五度，留意它什么时候消失。",
+      "textSha256": "b00d63453e7dfc54d7b9a195c2ee31bb17c04978489f5361e1aadb21ed11da2a",
+      "spokenText": "还记得那天有人喊，球在变大吗？看看眼前的小球，转到四十五度，再转到一百三十五度，留意它什么时候消失。",
+      "temperature": 0.62,
+      "seed": 1322
     },
     {
       "clip": "guide_cube_start",
       "file": "guide_cube_start.m4a",
-      "durationSeconds": 6.95,
-      "sha256": "34ee2f2590c5b2d44854f53756a6111cdb852122c48824199ea661ecb9352588",
-      "text": "先看眼前的正方形截面，再转到四十五度和九十度。留意宽度怎么变，哪些边长一直没变。",
-      "textSha256": "a89ee5095b755829c251ef1bb2d0c0e8195155c52b4fb531df2379bec32308ed"
+      "durationSeconds": 7.723583,
+      "sha256": "27f4ef708461a7657995504019f0aa2422783db40c48479cb3695e631122bdd0",
+      "text": "这回换个有棱角的家伙。先看正方体，再转到四十五度和九十度。每次停一停，看看宽度怎么变。",
+      "textSha256": "70127417e03fe39493b519018064a9829f421c06c0cde6337f8f5970183ac8ce",
+      "seed": 1323,
+      "temperature": 0.62,
+      "spokenText": "这回换个有棱角的家伙。先看正方体，再转到四十五度和九十度。每次停一停，看看宽度怎么变。"
     },
     {
       "clip": "guide_compare_start",
       "file": "guide_compare_start.m4a",
-      "durationSeconds": 7.7,
-      "sha256": "c476977b47f4c357ec4699f5eed915d1e7ebc46ff961d069e7d9fe4ed6bb2a50",
-      "text": "看看上下两个物体，现在它们的截面一样。分别转到四十五度和九十度，比较它们沿哪个方向变长或变短。",
-      "textSha256": "72c92754e8548230e61a03df512b4109133e30cb9f5d17458f6fb62fd52b1f27"
+      "durationSeconds": 8.527417,
+      "sha256": "ff92c2078aa6b8f1c9e400668e1de320f0fe4019a392d72cad161b516259cd8f",
+      "text": "零度时，上下两个截面的形状和大小都一样。换个角度试试，转到四十五度，再到九十度，看看差别藏在哪儿。",
+      "textSha256": "11c801d4b0d1c1630af96156dba42691f55f3da94495ea5ff3efad2b4fb6c56b",
+      "spokenText": "零度时，上下两个截面的形状和大小都一样。换个角度试试，转到四十五度，再到九十度，看看差别藏在哪儿。",
+      "temperature": 0.62,
+      "seed": 1314
     },
     {
       "clip": "guide_observe_stay",
       "file": "guide_observe_stay.m4a",
-      "durationSeconds": 3.1,
-      "sha256": "6ca3a5b9b2dd4eff31403361779db2f9d8e59dbf6273d9eeace824d76af9099b",
-      "text": "找到了。保持这个角度，仔细看一会儿。",
-      "textSha256": "50d947e360ca5174ec4c949da351ad3facf9d2299fcf908d689bd138bc95a492"
+      "durationSeconds": 4.934667,
+      "sha256": "2d2a15d17bd403c5d1037c921f5da0ce2f4e4ae828ce7de436b499b589895bce",
+      "text": "每到一个目标角度，先停一停。等右上角的目标变了，再接着转。",
+      "textSha256": "d70cb9b08a98fb93f4bd8e6df1c9022c10bd38255d0b4fbec15e8fcd80776991",
+      "spokenText": "每到一个目标角度，先停一停。等右上角的目标变了，再接着转。",
+      "temperature": 0.62,
+      "seed": 1315
     },
     {
       "clip": "guidance_rotate",
       "file": "guidance_rotate.m4a",
-      "durationSeconds": 2.34,
-      "sha256": "28f8584cedfd58b06ebd2e7e6acc7ee255bcaad6b61556fa68b50d72cabe4b9a",
-      "text": "试着转动一下切面，看看另一边。",
-      "textSha256": "8f5fa783c42b2551d6df1ff9d3ce90ba2b273f8846118b4f96458c406fb02564"
+      "durationSeconds": 3.990417,
+      "sha256": "9addee971c64916fea7f70352db7e7f5b54853be44bb3c1a9b3e5bc70f488a14",
+      "text": "试试这个方向。顺着黄色弧线，慢慢转动切片。",
+      "textSha256": "4b9c0f150434e9ed95e1c5d48a256bae7780ea64deff335b49335e997cc299c6",
+      "seed": 1326,
+      "temperature": 0.62,
+      "spokenText": "试试这个方向。顺着黄色弧线，慢慢转动切片。"
+    },
+    {
+      "clip": "guide_walk_direct",
+      "file": "guide_walk_direct.m4a",
+      "text": "看那面青色的旗子。轻推左摇杆，咱们先走一小步。",
+      "textSha256": "1778a677d4f192bfca2430de364f940abc69c7a2a792ac6782bc5c530fa8a288",
+      "seed": 2112,
+      "temperature": 0.62,
+      "spokenText": "看那面青色的旗子。轻推左摇杆，咱们先走一小步。",
+      "sha256": "c712b5cad72262963c757a049ebeeef094559e9d8cd957ec519a96e6d3db455a",
+      "durationSeconds": 4.675833
+    },
+    {
+      "clip": "guide_turn_controls",
+      "file": "guide_turn_controls.m4a",
+      "text": "换张切片看看。左右推右摇杆，找找那面金色的旗子。",
+      "textSha256": "b03aac322946a99fddd418c1d86e1e203b1eefd891d9914ae17d4820c9b95aa9",
+      "seed": 2114,
+      "temperature": 0.62,
+      "spokenText": "换张切片看看。左右推右摇杆，找找那面金色的旗子。",
+      "sha256": "88c9538e08472f855f750af28dd40414cfc6a6504204c05548fb849dfef85b89",
+      "durationSeconds": 4.6635
     }
   ],
-  "modelRevision": "50f45ef0047cde7e84c2ef04326acb8ada2436a7"
+  "modelRevision": "50f45ef0047cde7e84c2ef04326acb8ada2436a7",
+  "voiceTargetLufs": -16.0
 }

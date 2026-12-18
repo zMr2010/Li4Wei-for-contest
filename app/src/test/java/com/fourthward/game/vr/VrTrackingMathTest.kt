@@ -34,7 +34,6 @@ class VrTrackingMathTest {
                 assertVector(forward * -1.0, VrTrackingMath.locomotion(head, 0.0, -1.0))
                 assertVector(right, VrTrackingMath.locomotion(head, 1.0, 0.0))
                 assertVector(right * -1.0, VrTrackingMath.locomotion(head, -1.0, 0.0))
-                assertVector(Vec3(0.0, .5, 0.0), VrTrackingMath.locomotion(head, 0.0, 0.0, .5))
             }
             for (pitch in listOf(-PI / 2, PI / 2)) {
                 assertVector(forward, VrTrackingMath.locomotion(facing(yaw, pitch), 0.0, 1.0))
@@ -66,7 +65,10 @@ class VrTrackingMathTest {
     }
 
     @Test fun heldForwardUpdatesWithHeadTurnAndSliceAngleIsAppliedOnlyOnce() {
-        val input = InputState().apply { setEnabled(true); key(InputKey.FORWARD, true) }
+        val input = InputState().apply {
+            setEnabled(true)
+            controller(InputControllerState(leftConnected = true, leftY = 1.0), 0L)
+        }
         val first = input.frame(.05, 0)
         assertVector(Vec3(0.0, 0.0, -.075), VrTrackingMath.locomotion(facing(0.0), first.moveRightMeters, first.moveForwardMeters))
         val next = input.frame(.05, 1)
@@ -83,24 +85,23 @@ class VrTrackingMathTest {
         assertEquals(90.0, game.rotationDegrees, 1e-9)
     }
 
-    @Test fun opticalPullFollowsFullViewDirectionIncludingVerticalGazeAndStopsAtTheFloor() {
-        val meters = .25
-        for (pitch in listOf(-PI / 2, -PI / 4, PI / 4, PI / 2)) {
-            val yaw = PI / 3
-            val head = facing(yaw, pitch, roll = PI / 6)
-            val forward = Vec3(-sin(yaw) * cos(pitch), sin(pitch), -cos(yaw) * cos(pitch))
-            assertVector(forward * meters, VrTrackingMath.pullMovement(head, meters))
-            assertVector(Vec3(-sin(yaw), 0.0, -cos(yaw)) * meters,
-                VrTrackingMath.locomotion(facing(yaw, pitch), 0.0, meters))
-        }
-        val up = facing(0.0, PI / 2)
-        val down = facing(0.0, -PI / 2)
+    @Test fun diagonalAndReverseWalkingStayGroundedWithVerticalGazeAndTurnedLevel() {
+        val space = VrTrackingMath.levelSpace(facing(PI / 3))
         val game = FourthwardGame()
-        game.updateTrackedHead(up.position)
-        assertTrue(game.move(VrTrackingMath.pullMovement(up, meters)).changed)
-        assertEquals(meters, game.playerFootWorld().z, 1e-7)
-        assertTrue(game.move(VrTrackingMath.pullMovement(down, 2 * meters)).blocked)
-        assertEquals(0.0, game.playerFootWorld().z, 1e-7)
+        game.restartLevel(Vec3(0.0, 1.65, 0.0))
+        game.rotate(.31)
+        val start = game.playerFootWorld()
+        for (pitch in listOf(-PI / 2, -PI / 4, PI / 4, PI / 2)) {
+            val head = facing(PI / 6, pitch, roll = PI / 6)
+            val step = VrTrackingMath.locomotion(head, .12, -.16)
+            assertEquals(.20, step.length(), 1e-8)
+            assertEquals(0.0, step.y, 0.0)
+            assertTrue(game.movePlanar(space.localVector(step)).changed)
+            assertEquals(0.0, game.playerFootWorld().z, 1e-9)
+            assertEquals(.20, (game.playerFootWorld() - start).length(), 1e-7)
+            assertTrue(game.movePlanar(space.localVector(step * -1.0)).changed)
+            assertEquals(0.0, (game.playerFootWorld() - start).length(), 1e-7)
+        }
     }
 
     @Test fun headTranslationIsUnboundedAndQuaternionIsXyzwWithoutChangingTheGameAngle() {
@@ -118,28 +119,6 @@ class VrTrackingMathTest {
         assertEquals(-0.3, game.playerFootWorld().w, 3e-7)
         assertEquals(1.5, game.playerWorld().z, 1e-8)
         assertVector(Vec3(0.0, 0.0, -1.0), VrTrackingMath.horizontalRight(moved)!!)
-    }
-
-    @Test fun movingBoxStartsAheadAfterAHeadTurnAndWalkInThePreviousScene() {
-        val boxLevel = MotionStudyLevels.all().single { it.motionTopic == MotionTopic.MOVING_BOX }
-        val game = FourthwardGame(listOf(boxLevel))
-        val head = facing(PI / 2).copy(position = Vec3(1.6, 1.7, -2.4))
-        val space = VrTrackingMath.levelSpace(head)
-        game.restartLevel(space.localPosition(head.position))
-        assertEquals(boxLevel.start, game.playerFootWorld())
-        assertVector(Vec3(0.0, 0.0, -1.0), space.localVector(head.normal * -1.0))
-        val exhibit = game.frame.local(Vec4(0.0, 0.0, MotionStudies.displayCenter.y, MotionStudies.displayCenter.z))
-        val model = space.worldModel
-        val rawExhibit = Vec3(
-            model[0] * exhibit.x + model[8] * exhibit.z + model[12],
-            exhibit.y, model[2] * exhibit.x + model[10] * exhibit.z + model[14],
-        )
-        assertVector(Vec3(-.8, 1.3, -2.4), rawExhibit, 2e-7)
-        val walk = VrTrackingMath.locomotion(head, 0.0, .2)
-        game.updateTrackedHead(space.localPosition(head.position + walk))
-        assertEquals(-.2, game.playerFootWorld().w, 1e-8)
-        val respawn = VrTrackingMath.levelSpace(facing(PI).copy(position = head.position + walk), game.trackedHead)
-        assertVector(game.trackedHead, respawn.localPosition(head.position + walk))
     }
 
     @Test fun nonUnitQuaternionNormalizesAndInvalidHeadDataIsRejected() {
@@ -346,8 +325,9 @@ class VrTrackingMathTest {
         assertEquals(0.004, contact.depthMeters, 1e-9)
         val poke = PalmPoke()
         assertNull(poke.update(approach.x, approach.y, approach.depthMeters, true, 0.02).action)
-        assertEquals(PalmAction.RESET_ANGLE, poke.update(contact.x, contact.y, contact.depthMeters, true, 0.02).action)
+        assertEquals(PalmAction.RESET_ANGLE, poke.update(contact.x, contact.y, contact.depthMeters, true, 0.02).pressedAction)
         assertNull(poke.update(contact.x, contact.y, contact.depthMeters, true, 0.02).action)
+        assertEquals(PalmAction.RESET_ANGLE, poke.update(approach.x, approach.y, approach.depthMeters, true, 0.02).action)
     }
 
     @Test fun lookingStraightUpKeepsAStableHorizontalAxisWithoutManufacturedTheta() {
@@ -373,8 +353,9 @@ class VrTrackingMathTest {
                 assertEquals(y, contact.y, 1e-9)
                 assertEquals(.004, contact.depthMeters, 1e-9)
                 val poke = PalmPoke()
-                poke.update(approach.x, approach.y, approach.depthMeters, true, .02, layout)
-                assertEquals(button.action, poke.update(contact.x, contact.y, contact.depthMeters, true, .02, layout).action)
+                poke.update(approach.x, approach.y, approach.depthMeters, true, .02, layout, scale = scale)
+                assertEquals(button.action, poke.update(contact.x, contact.y, contact.depthMeters, true, .02, layout, scale = scale).pressedAction)
+                assertEquals(button.action, poke.update(approach.x, approach.y, approach.depthMeters, true, .02, layout, scale = scale).action)
             }
         }
     }

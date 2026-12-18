@@ -14,9 +14,7 @@ import android.text.TextPaint
 import android.text.TextUtils
 import com.fourthward.game.core.PalmAction
 import com.fourthward.game.core.LevelMapWindow
-import com.fourthward.game.core.LessonGesture
 import com.fourthward.game.core.GeometryTopic
-import com.fourthward.game.core.MotionTopic
 import com.fourthward.game.core.ObjectiveNode
 import com.fourthward.game.core.PalmPanelLayout
 import com.fourthward.game.core.PalmPanelSpec
@@ -24,7 +22,6 @@ import com.fourthward.game.core.PalmPointerPosition
 import com.fourthward.game.core.SwipeGuide
 import com.fourthward.game.core.UiThemeMode
 import com.fourthward.game.core.Vec3
-import java.util.Locale
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
@@ -37,20 +34,41 @@ data class VrTutorialStatus(
     val title: String,
     val levelCode: String,
     val completed: Boolean,
-    val keyboardMode: Boolean,
     val objectives: List<ObjectiveNode>,
     val manualHint: String? = null,
     val observationAngle: Int? = null,
+    val fold: FoldHud? = null,
+    val stone: Boolean = false,
 )
 
 data class VrGuideButton(
-    val pose: VrPose,
     val open: Boolean,
     val attention: Boolean,
     val pointer: PalmPointerPosition?,
-    val dwellProgress: Double,
-    val keyboardMode: Boolean,
-)
+    val flip: String? = null,
+    val fold: Boolean = false,
+    val compactTutorial: Boolean = false,
+    val stoneHintTier: Int? = null,
+    val sectionMapOpen: Boolean? = null,
+) {
+    internal val layout get() = when {
+        stoneHintTier != null || sectionMapOpen != null -> FoldActions.layout(true)
+        fold -> FoldActions.layout(flip != null)
+        else -> LookDownHud.buttonLayout(compactTutorial)
+    }
+    internal val hover get() = pointer?.let { layout.hitTest(it.x, it.y) }
+    internal val mapLabel: String get() = if (sectionMapOpen ?: open) "收起地图" else "地图"
+    internal val label: String get() = when {
+        stoneHintTier == 0 -> "提示"
+        stoneHintTier == 1 -> "指方向"
+        stoneHintTier == 2 -> "显示光点"
+        stoneHintTier == 3 -> "关闭提示"
+        flip != null -> "反转 $flip"
+        compactTutorial || sectionMapOpen != null -> if (open) "收起教程" else "三维教程"
+        open -> "收起三维教程"
+        else -> "显示三维教程"
+    }
+}
 
 data class VrPanelState(
     val referenceVisible: Boolean = true,
@@ -58,7 +76,6 @@ data class VrPanelState(
     val pressedAction: PalmAction? = null,
     val pointer: PalmPointerPosition? = null,
     val contextLabel: String = "重试",
-    val debugMode: Boolean = false,
     val labels: List<String>? = null,
     val disabled: Set<PalmAction> = emptySet(),
     val header: String? = null,
@@ -72,21 +89,27 @@ data class VrPanelState(
     val referenceSelected: Boolean = referenceVisible,
     val chapterItems: List<VrChapterItem> = emptyList(),
     val map: VrLevelMapState? = null,
+    val foldMap: InLevelMap? = null,
+    val resetFailed: Boolean = false,
     val startLabel: String? = null,
-    val dwellProgress: Double = 0.0,
     val theme: UiThemeMode = UiThemeMode.LIGHT,
     val areaInstruction: String? = null,
-    val interactionHint: String = "捏合、戳按或指向停留",
+    val interactionHint: String = InputHints.POKE_HINT,
     val handGuideTitle: String? = null,
     val handGuideInstructions: String? = null,
     val handGuideSkippable: Boolean = false,
     val handGuideReminder: Boolean = false,
+    val controllerMode: Boolean = false,
 ) {
     /** Button actions identify visible rows, while each item retains its absolute level index. */
     fun levelItem(action: PalmAction): VrLevelItem? = PalmPanelLayout.levelActions.indexOf(action)
         .takeIf { it >= 0 }?.let(levelItems::getOrNull)
     fun chapterItem(action: PalmAction): VrChapterItem? = PalmPanelLayout.levelActions.indexOf(action)
         .takeIf { it >= 0 }?.let(chapterItems::getOrNull)
+
+    internal fun onlyMapChanged(previous: VrPanelState?): Boolean =
+        foldMap != null && previous?.foldMap != null && layout == FoldMapPanel.layout &&
+            previous.foldMap != foldMap && previous.copy(foldMap = foldMap) == this
 }
 
 data class VrChapterItem(
@@ -99,6 +122,7 @@ data class VrLevelItem(
     val hasIntroduction: Boolean = true,
     val code: String = (index + 1).toString(),
     val lockedReason: String = "先完成上一关",
+    val returnsToAttempt: Boolean = false,
 )
 
 data class VrMapNode(val index: Int, val row: Int, val column: Double, val completed: Boolean, val unlocked: Boolean, val width: Double = .27)
@@ -148,13 +172,12 @@ data class VrLessonStatus(
     val animating: Boolean, val voiceLabel: String,
     val geometryTopic: GeometryTopic? = null,
     val anchorPose: VrPose? = null,
-    val motionTopic: MotionTopic? = null,
-    val gesture: LessonGesture? = null,
+    val gestureHint: String? = null,
 ) {
     /** Comparison headings belong to the teaching model, never to the moving headset. */
     fun comparisonLabels(): List<VrComparisonLabel> {
         val anchor = anchorPose ?: return emptyList()
-        if (geometryTopic == null && motionTopic == null) return emptyList()
+        if (geometryTopic == null) return emptyList()
         fun label(center: Vec3, title: String, subtitle: String): VrComparisonLabel {
             val local = center + Vec3(0.0, GeometryLessonLayout.TITLE_HEIGHT, 0.0)
             val pose = anchor.copy(position = anchor.position + anchor.right * local.x +
@@ -183,11 +206,10 @@ data class VrUiState(
     val feedbackRevision: Long = 0L,
     val theme: UiThemeMode = panel.theme,
     val outsideArea: Boolean = false,
-    val aimOrigin: Vec3? = null,
-    val pinchGuide: VrPinchGuide? = null,
     val practiceSwipe: SwipeGuide? = null,
     val leftPanelHold: VrPanelHold? = null,
     val rightPanelHold: VrPanelHold? = null,
+    val lowerHud: VrLowerHud? = null,
     val guideButton: VrGuideButton? = null,
     val cueCaption: String? = null,
 )
@@ -208,7 +230,7 @@ internal object VrUiAtlas {
     val outsideWarning = Region(1280, 168, 480, 64)
     val panel = Region(0, 280, LevelMapWindow.WIDTH_DP, LevelMapWindow.HEIGHT_DP)
     val buttons = List(12) { Region(616 + (it % 4) * 352, 280 + (it / 4) * 152, 340, 140) } +
-        listOf(Region(1552, 768, 340, 140), Region(1576, 16, 340, 140))
+        listOf(Region(1552, 768, 340, 140), Region(1576, 16, 340, 140), Region(0, 88, 340, 140))
     val pointer = Region(1496, 0, 64, 64)
     val lesson = Region(616, 768, 900, 240)
     // A one-texel swatch gives all four quad corners the same texel-center UV.
@@ -231,11 +253,12 @@ internal object VrUiAtlas {
 internal object VrHudAtlas {
     const val width = 1024
     const val height = 256
-    val angle = Region(656, 0, 300, 72)
+    val angle = Region(656, 0, 160, 160)
+    val needle = Region(824, 0, 24, 160)
     val tutorial = Region(0, 0, 640, 184)
-    val guideButton = Region(656, 88, 360, 88)
+    val guideButton = Region(656, 168, 360, 88)
     val caption = Region(0, 200, 640, 56)
-    val all = listOf(angle, tutorial, guideButton, caption)
+    val all = listOf(angle, needle, tutorial, guideButton, caption)
 }
 
 /** Cached Android textures and separate real 3D button quads. */
@@ -257,13 +280,15 @@ class VrUiRenderer {
     private var displayedPageKey: String? = null
     private var desiredPageKey = ""
     private var desiredPageRevision = 0L
-    private var lastKey: Any? = null
+    private var lastKey: Triple<VrLessonStatus?, String?, VrPanelState>? = null
     private var lastHudKey: Any? = null
     private var theme = UiThemeMode.LIGHT
     private var lastUpload = Double.NEGATIVE_INFINITY
     private var lastHudUpload = Double.NEGATIVE_INFINITY
     private var uploadedPage: String? = null
     private var uploadedHudPage: String? = null
+    private var uploadedFlip: String? = null
+    private var uploadedCompact = false
     private var uploadedMapRow: Int? = null
     private var captionKey: Any? = null
     private var captionAt = 0.0
@@ -278,10 +303,10 @@ class VrUiRenderer {
     private val glowRegion = VrUiAtlas.glow
     private val mintGlowRegion = VrUiAtlas.mintGlow
 
-    /** Gate hand contacts only; debug keyboard commands can interrupt any transition. */
+    /** Suppress contact until the new panel is visible and ready. */
     fun interactionReady(pageRevision: Long): Boolean = pageRevision == desiredPageRevision && motion.interactionReady(desiredPageKey)
 
-    // Dragging scrolls within the existing map. Button/keyboard page changes increment pageRevision.
+    // Dragging scrolls within the existing map. Button page changes increment pageRevision.
     private fun pageKey(state: VrUiState): String = if (state.panel.map != null) "map|${state.pageRevision}"
         else listOf(state.pageRevision, state.panel.layout, state.panel.groupTitle, state.panel.groupIndex).joinToString("|")
 
@@ -290,7 +315,6 @@ class VrUiRenderer {
         desiredPageRevision = state.pageRevision
         val movement = motion.update(nowNanos, state.active, state.panelPose != null, desiredPageKey, state.panel.layout.buttons.size)
         val time = movement.clock
-        val pinchGuide = state.pinchGuide?.takeIf { state.active && !state.outsideArea }
         if (displayedPageKey != movement.pageKey) {
             // The old layer has reached zero alpha; upload the new page on this same frame.
             displayedPageKey = movement.pageKey
@@ -304,17 +328,42 @@ class VrUiRenderer {
             if (state.panelPose != null) displayedPose = state.panelPose
             displayedScale = state.panelScale
         }
+        val quads = ArrayList<Float>(21 * 80)
+        fun add(region: Region, pose: VrPose, width: Double, height: Double, opacity: Double = 1.0,
+                hud: Boolean = false, ringProgress: Double? = null, softness: Double = 0.0) {
+            if (opacity <= .001 || width <= .000001 || height <= .000001) return
+            val r = pose.right * width; val u = pose.up * height; val n = pose.normal; val p = pose.position
+            // The shader uses the U sign to select the texture and samples its absolute value.
+            val uWidth = if (hud) -VrHudAtlas.width.toFloat() else VrUiAtlas.width.toFloat()
+            val vHeight = if (hud) VrHudAtlas.height.toFloat() else VrUiAtlas.height.toFloat()
+            // All quad vertices have local Z=0. The unused fourth element of that axis
+            // distinguishes a procedural ring and carries its progress without a new buffer.
+            val ring = ringProgress?.let { 1f + it.toFloat() } ?: -softness.toFloat()
+            quads.addAll(listOf(r.x.toFloat(), r.y.toFloat(), r.z.toFloat(), 0f,
+                u.x.toFloat(), u.y.toFloat(), u.z.toFloat(), 0f,
+                n.x.toFloat(), n.y.toFloat(), n.z.toFloat(), ring,
+                p.x.toFloat(), p.y.toFloat(), p.z.toFloat(), 1f,
+                (region.x + .5f) / uWidth, (region.y + .5f) / vHeight,
+                (region.x + region.width - .5f) / uWidth, (region.y + region.height - .5f) / vHeight,
+                opacity.coerceIn(0.0, 1.0).toFloat()))
+        }
+        fun drawPanelHold(hold: VrPanelHold?) {
+            if (hold == null) return
+            val toHead = state.headPose.position - hold.pose.position
+            if (toHead.dot(hold.pose.normal) <= 0.0) return
+            add(yellowRegion, hold.pose, .072, .072, ringProgress = hold.progress)
+        }
         val panel = displayedPanel ?: state.panel
-        val focusedAction = if (pinchGuide != null && movement.pageKey == desiredPageKey) pinchGuide.target else panel.hoveredAction
+        val focusedAction = panel.hoveredAction
         val visible = movement.panelOpacity > .001
         val layout = panel.layout
         require(layout.widthDp <= panelRegion.width && layout.heightDp <= panelRegion.height && layout.buttons.size <= buttonRegions.size)
         val backing = panelRegion.copy(width = layout.widthDp, height = layout.heightDp)
-        val angle = normalized(state.angleDegrees)
+        val angle = SliceDial.normalize(state.angleDegrees)
         val trail = angleTrail.update(angle, time)
         val comparisonLabels = state.lesson?.comparisonLabels().orEmpty()
         val nextCaptionKey = listOf(state.tutorial.levelCode, state.tutorial.title, state.lesson?.stepIndex, state.lesson?.title,
-            state.tutorial.completed, state.tutorial.objectives)
+            state.tutorial.completed, state.tutorial.objectives.takeIf { state.tutorial.fold == null })
         val captionChanged = captionKey != nextCaptionKey
         if (captionChanged) { captionKey = nextCaptionKey; captionAt = time }
         val nextCompletion = Triple(state.tutorial.levelCode, state.tutorial.title, state.tutorial.completed)
@@ -322,7 +371,7 @@ class VrUiRenderer {
             if (state.tutorial.completed) completedAt = time
             completionKey = nextCompletion
         }
-        // Position and dwell are live quads. Only the pointer's ink (contact or hover radius)
+        // Pointer position updates on its own quad. Only the pointer's ink (contact or hover radius)
         // affects the atlas; a steady hand with submillimetre jitter should not rebuild 8 MB.
         val cursorInk = validPointer(panel)?.let {
             val depth = abs(it.depthMeters)
@@ -331,11 +380,20 @@ class VrUiRenderer {
         }
         val themeChanged = theme != state.theme
         theme = state.theme
-        val inkPanel = panel.copy(pointer = cursorInk, dwellProgress = 0.0, theme = state.theme)
-        val lessonControls = state.lesson?.let { state.tutorial.keyboardMode to state.panel.interactionHint }
-        val key = listOf(state.lesson, lessonControls, inkPanel)
-        val texture = if (key != lastKey && (lastKey == null || themeChanged || captionChanged || uploadedPage != movement.pageKey ||
-                uploadedMapRow != panel.map?.firstRow || time - lastUpload >= .10)) {
+        val inkPanel = panel.copy(pointer = cursorInk, theme = state.theme)
+        val lessonControls = state.lesson?.let { state.panel.interactionHint }
+        val key = Triple(state.lesson, lessonControls, inkPanel)
+        val upload = key != lastKey && (lastKey == null || themeChanged || captionChanged || uploadedPage != movement.pageKey ||
+                uploadedMapRow != panel.map?.firstRow || time - lastUpload >= .10)
+        // Only the upper part of the map card changes with the tracked position and bearing.
+        // Compare against the last upload, not an intervening frame skipped by the throttle.
+        val mapPatch = upload && state.lesson == null && lastKey?.first == null &&
+            uploadedPage == movement.pageKey && inkPanel.onlyMapChanged(lastKey?.third)
+        val texture = if (mapPatch) {
+            Bitmap.createBitmap(FoldMap.WIDTH_DP, FoldMap.HEIGHT_DP, Bitmap.Config.ARGB_8888).also {
+                drawPanel(Canvas(it), inkPanel)
+            }
+        } else if (upload) {
             val bitmap = Bitmap.createBitmap(VrUiAtlas.width, VrUiAtlas.height, Bitmap.Config.ARGB_8888)
             val canvas = Canvas(bitmap)
             comparisonLabels.forEachIndexed { index, label ->
@@ -361,56 +419,46 @@ class VrUiRenderer {
             }
             inRegion(canvas, pointerRegion) { drawPointer(it, inkPanel) }
             state.lesson?.let { lesson -> inRegion(canvas, lessonRegion) {
-                drawLesson(it, lesson, state.tutorial.keyboardMode, state.panel.interactionHint)
+                drawLesson(it, lesson, state.panel.interactionHint)
             } }
             drawMotionAssets(canvas)
             inRegion(canvas, VrUiAtlas.availableRoute) {
                 it.drawColor(if (theme == UiThemeMode.LIGHT) 0xff7b5700.toInt() else theme.palette.accent)
             }
-            lastKey = key; lastUpload = time; uploadedPage = movement.pageKey; uploadedMapRow = panel.map?.firstRow
             bitmap
         } else null
+        if (upload) {
+            lastKey = key; lastUpload = time; uploadedPage = movement.pageKey; uploadedMapRow = panel.map?.firstRow
+        }
         val hudTexture = if (lastHudKey == null || themeChanged || captionChanged ||
-                uploadedHudPage != movement.pageKey || time - lastHudUpload >= .10) {
-            val textAngle = String.format(Locale.ROOT, "%.1f°", if (angle >= 359.95) 0.0 else angle)
-            val buttonInk = state.guideButton?.let { Triple(it.open, it.pointer != null, it.keyboardMode) }
+                uploadedHudPage != movement.pageKey || uploadedFlip != state.guideButton?.flip ||
+                uploadedCompact != (state.guideButton?.compactTutorial == true) ||
+                time - lastHudUpload >= .10) {
+            val textAngle = SliceDial.reading(angle)
+            val buttonInk = state.guideButton?.let { listOf(it.label, it.open, it.sectionMapOpen, it.hover) }
             val hudKey = listOf(textAngle, state.tutorial, state.lesson != null, theme, buttonInk, state.cueCaption)
             if (hudKey == lastHudKey) null else {
                 val bitmap = Bitmap.createBitmap(VrHudAtlas.width, VrHudAtlas.height, Bitmap.Config.ARGB_8888)
                 val canvas = Canvas(bitmap)
-                inRegion(canvas, angleRegion) { drawAngle(it, textAngle, state.lesson != null, state.tutorial.observationAngle) }
+                inRegion(canvas, angleRegion) {
+                    drawAngle(it, textAngle, state.lesson != null, state.tutorial.observationAngle, state.tutorial.fold?.contact)
+                }
+                inRegion(canvas, VrHudAtlas.needle, ::drawNeedle)
                 inRegion(canvas, tutorialRegion) { drawObjectives(it, state.tutorial) }
                 state.guideButton?.let { button ->
                     inRegion(canvas, VrHudAtlas.guideButton) { drawGuideButton(it, button) }
                 }
                 state.cueCaption?.let { caption ->
-                    inRegion(canvas, VrHudAtlas.caption) { drawCueCaption(it, caption) }
+                    inRegion(canvas, VrHudAtlas.caption) { drawCueCaption(it, caption, outline = state.tutorial.fold != null || state.tutorial.stone) }
                 }
                 lastHudKey = hudKey
                 lastHudUpload = time
                 uploadedHudPage = movement.pageKey
+                uploadedFlip = state.guideButton?.flip
+                uploadedCompact = state.guideButton?.compactTutorial == true
                 bitmap
             }
         } else null
-        val quads = ArrayList<Float>(21 * 80)
-        fun add(region: Region, pose: VrPose, width: Double, height: Double, opacity: Double = 1.0,
-                hud: Boolean = false, ringProgress: Double? = null) {
-            if (opacity <= .001 || width <= .000001 || height <= .000001) return
-            val r = pose.right * width; val u = pose.up * height; val n = pose.normal; val p = pose.position
-            // The shader uses the U sign to select the texture and samples its absolute value.
-            val uWidth = if (hud) -VrHudAtlas.width.toFloat() else VrUiAtlas.width.toFloat()
-            val vHeight = if (hud) VrHudAtlas.height.toFloat() else VrUiAtlas.height.toFloat()
-            // All quad vertices have local Z=0. The unused fourth element of that axis
-            // distinguishes a procedural ring and carries its progress without a new buffer.
-            val ring = ringProgress?.let { 1f + it.toFloat() } ?: 0f
-            quads.addAll(listOf(r.x.toFloat(), r.y.toFloat(), r.z.toFloat(), 0f,
-                u.x.toFloat(), u.y.toFloat(), u.z.toFloat(), 0f,
-                n.x.toFloat(), n.y.toFloat(), n.z.toFloat(), ring,
-                p.x.toFloat(), p.y.toFloat(), p.z.toFloat(), 1f,
-                (region.x + .5f) / uWidth, (region.y + .5f) / vHeight,
-                (region.x + region.width - .5f) / uWidth, (region.y + region.height - .5f) / vHeight,
-                opacity.coerceIn(0.0, 1.0).toFloat()))
-        }
         fun line(pose: VrPose, x1: Double, y1: Double, x2: Double, y2: Double,
                  thickness: Double, region: Region = yellowRegion, opacity: Double = 1.0) {
             val dx = x2 - x1; val dy = y2 - y1
@@ -443,37 +491,41 @@ class VrUiRenderer {
             add(region, VrPose(center, right, up, right.cross(up)), length, width, opacity)
         }
 
-        // The numeric reading is atlas-cached; the actual bar and its soft trail update at XR frequency.
-        val setupPanel = state.panel.areaInstruction != null || state.panel.handGuideTitle != null
+        // Cache the dial face and rotate the needle at XR frequency without re-uploading text.
+        val setupPanel = state.panel.areaInstruction != null || state.panel.handGuideTitle != null ||
+            state.panel.layout === PalmPanelLayout.settings ||
+            state.panel.layout === PalmPanelLayout.confirmClearUserData
+        val readingMap = state.active && !state.outsideArea && !visible &&
+            panel.foldMap != null && state.panel.foldMap != null
         if (state.panel.map == null && !setupPanel) {
-            val anglePose = offset(state.headPose, .40, .26, -1.0)
-            val angleWidth = .24
-            val angleHeight = angleWidth * 72 / 300
-            add(angleRegion, anglePose, angleWidth, angleHeight, hud = true)
-            val barY = (.5 - 43.0 / 72) * angleHeight
-            val barLeft = (14.0 / 300 - .5) * angleWidth
-            val barWidth = 272.0 / 300 * angleWidth
-            line(anglePose, barLeft, barY, barLeft + barWidth * angle / 360, barY, .0010, yellowRegion, .9)
-            if (abs(trail - angle) < 45) line(anglePose, barLeft + barWidth * trail / 360, barY,
-                barLeft + barWidth * angle / 360, barY, .0021, yellowRegion, .18)
-            val activity = (abs(trail - angle) / 4.0).coerceIn(0.0, 1.0)
-            add(glowRegion, offset(anglePose, barLeft + barWidth * angle / 360, barY, .0005), .012, .012, .16 + .35 * activity)
+            val face = if (readingMap) FoldMapPanel.dial(state.headPose)
+                else SliceDial.face(state.headPose, state.lowerHud != null, fold = state.tutorial.fold != null)
+            val size = SliceDial.DIAMETER
+            add(angleRegion, face, size, size, hud = true)
+            val lag = abs(Math.IEEEremainder(trail - angle, 360.0))
+            if (lag > .1 && lag < 45.0) {
+                val behind = offset(SliceDial.needle(face, trail), 0.0, size * .41, 0.0)
+                add(glowRegion, behind, .034, .034, .5 * (lag / 4.0).coerceAtMost(1.0))
+            }
+            val needle = VrHudAtlas.needle
+            add(needle, SliceDial.needle(face, angle), size * needle.width / needle.height, size, hud = true)
         }
 
         val captionAlpha = UiMotionTokens.smooth((time - captionAt) / .28)
         val captionOffset = -.009 * (1.0 - UiMotionTokens.out((time - captionAt) / .28))
+        val lowerHud = state.lowerHud?.takeIf { state.active && !state.outsideArea && !setupPanel &&
+            state.panel.groupTitle == null && state.lesson == null }
         if (state.panel.groupTitle == null && !setupPanel) {
-            if (state.lesson == null) {
+            if (lowerHud != null && (state.tutorial.fold != null || state.tutorial.objectives.isNotEmpty() ||
+                    state.tutorial.completed)) {
                 val width = .58 * CAPTION_SCALE
                 val height = width * tutorialRegion.height / tutorialRegion.width
-                val at = offset(state.headPose, 0.0, -.415 + captionOffset, -1.35)
-                if (state.tutorial.objectives.isNotEmpty() || state.tutorial.completed) {
-                    add(tutorialRegion, at, width, height, captionAlpha, hud = true)
-                }
+                val at = offset(lowerHud.card, 0.0, captionOffset, 0.0)
+                add(tutorialRegion, at, width, height, captionAlpha * lowerHud.opacity, hud = true)
                 val age = time - completedAt
                 if (age in 0.0..1.6 && state.tutorial.completed) {
                     val reveal = UiMotionTokens.out(age / .38)
-                    val fade = (1.0 - ((age - .75) / .85).coerceIn(0.0, 1.0))
+                    val fade = (1.0 - ((age - .75) / .85).coerceIn(0.0, 1.0)) * lowerHud.opacity
                     corners(offset(at, 0.0, 0.0, .001), width + .018 * reveal,
                         height + .012 * reveal, .022 * reveal, fade * .85, mintRegion)
                     // Two fine traces meet in the centre, then settle; the world and camera stay still.
@@ -482,8 +534,8 @@ class VrUiRenderer {
                     line(at, -reach, y, -reach + reach * reveal, y, .0012, mintRegion, fade)
                     line(at, reach, y, reach - reach * reveal, y, .0012, mintRegion, fade)
                 }
-            } else {
-                val modelAnchor = state.lesson.anchorPose?.takeIf { state.lesson.geometryTopic != null || state.lesson.motionTopic != null }
+            } else if (state.lesson != null) {
+                val modelAnchor = state.lesson.anchorPose?.takeIf { state.lesson.geometryTopic != null }
                 val width = .75 * CAPTION_SCALE
                 val height = width * lessonRegion.height / lessonRegion.width
                 // Keep the top edge below the models. The first three lessons have controls on the right.
@@ -502,31 +554,38 @@ class VrUiRenderer {
                 add(comparisonRegions[index], label.pose, .44, .44 * 72 / 340, alpha)
             }
         }
-        if (state.active && !state.outsideArea) {
+        if (lowerHud != null) {
             state.guideButton?.let { button ->
-                val layout = PalmPanelLayout.tutorialButton
+                val layout = button.layout
                 val width = layout.widthMeters
                 val height = layout.heightMeters
-                add(VrHudAtlas.guideButton, button.pose, width, height, hud = true)
+                val region = VrHudAtlas.guideButton.copy(width = layout.widthDp)
+                add(region, lowerHud.button, width, height, lowerHud.opacity, hud = true)
                 if (button.attention) {
                     val pulse = .30 + .62 * (.5 + .5 * sin(time * 2.0 * PI / 1.45))
-                    corners(offset(button.pose, 0.0, 0.0, .001), width + .005, height + .005, .016, pulse)
+                    corners(offset(lowerHud.button, 0.0, 0.0, .001), width + .005, height + .005, .016, pulse * lowerHud.opacity)
                 }
                 button.pointer?.let { contact ->
-                    val point = offset(button.pose, (contact.x - .5) * width, (.5 - contact.y) * height, .004)
+                    val point = offset(lowerHud.button, (contact.x - .5) * width, (.5 - contact.y) * height, .004)
                     add(whiteRegion, point, .004, .004, .85, ringProgress = 1.0)
-                    button.dwellProgress.takeIf { it > .0 }?.let {
-                        add(yellowRegion, point, .015, .015, ringProgress = it)
-                    }
                 }
             }
-            if (state.cueCaption != null) {
-                val width = .88
-                val at = offset(state.headPose, 0.0, -.275, -1.35)
-                add(VrHudAtlas.caption, at, width, width * 56.0 / 640, hud = true)
-            }
         }
-        if (visible) displayedPose?.let { pose ->
+        val cueOnCard = lowerHud != null && captionAlpha * lowerHud.opacity >= .8 &&
+            (state.tutorial.fold?.message == state.cueCaption ||
+                state.tutorial.stone && !state.tutorial.completed && state.tutorial.manualHint == state.cueCaption)
+        if (state.active && !state.outsideArea && state.cueCaption != null && !cueOnCard) {
+            val width = if (state.tutorial.stone) 1.18 else .88
+            val at = if (readingMap) FoldMapPanel.caption(state.headPose, lowerHud != null)
+                else LookDownHud.captionPose(state.headPose)
+            add(VrHudAtlas.caption, at, width, width * 56.0 / 640, hud = true)
+        }
+        // Only sample the plan after any previous palm page has left the shared atlas.
+        if (readingMap) {
+            val map = FoldMapPanel.placement(state.headPose, panel.foldMap is SectionMap)
+            add(backing, map.pose, map.width, map.height, map.opacity, softness = map.softness)
+        }
+        if (visible && panel.foldMap == null) displayedPose?.let { pose ->
             val scale = displayedScale.coerceIn(1.0, 2.0)
             val width = layout.widthMeters * scale * movement.panelScale
             val height = layout.heightMeters * scale * movement.panelScale
@@ -663,31 +722,14 @@ class VrUiRenderer {
                         (x - .5) * width, (.5 - y) * height, .0005 * scale, tint, a)
                 }
             }
-            validPointer(panel)?.takeIf { pinchGuide == null }?.let { pointer ->
+            validPointer(panel)?.let { pointer ->
                 // The physical finger/contact coordinates never inherit the reveal transform.
                 val contactWidth = layout.widthMeters * scale
                 val contactHeight = layout.heightMeters * scale
                 val markerWidth = 64.0 * contactWidth / layout.widthDp
                 val cursor = offset(pose, (pointer.x - .5) * contactWidth, (.5 - pointer.y) * contactHeight, .006 * scale)
-                if (movement.pageKey == desiredPageKey) state.aimOrigin?.let { origin ->
-                    trackingLine(origin, cursor.position, .0014, whiteRegion, opacity * .48)
-                }
                 add(pointerRegion, cursor, markerWidth, markerWidth, opacity)
-                if (panel.dwellProgress > 0.0) {
-                    val half = markerWidth * .25
-                    val y = -markerWidth * .37
-                    line(cursor, -half, y, half, y, markerWidth * .065, baseRegion, opacity)
-                    line(cursor, -half, y, (2 * panel.dwellProgress - 1) * half, y, markerWidth * .04, yellowRegion, opacity)
-                }
             }
-        }
-        pinchGuide?.let { guide ->
-            val hasTarget = guide.target != null
-            val ink = if (hasTarget) yellowRegion else whiteRegion
-            val opacity = if (hasTarget) .92 else .68
-            trackingLine(guide.origin, guide.end, .0018, ink, opacity)
-            val marker = VrPose(guide.end, state.headPose.right, state.headPose.up, state.headPose.normal)
-            corners(marker, .009, .009, .0028, opacity, ink)
         }
         state.practiceSwipe?.let { guide ->
             for (i in -4..4) {
@@ -696,12 +738,6 @@ class VrUiRenderer {
             }
         }
         if (state.active && !state.outsideArea) {
-            fun drawPanelHold(hold: VrPanelHold?) {
-                if (hold == null) return
-                val toHead = state.headPose.position - hold.pose.position
-                if (toHead.dot(hold.pose.normal) <= 0.0) return
-                add(yellowRegion, hold.pose, .072, .072, ringProgress = hold.progress)
-            }
             drawPanelHold(state.leftPanelHold)
             drawPanelHold(state.rightPanelHold)
         }
@@ -709,7 +745,8 @@ class VrUiRenderer {
             // Last quad stays visible in the welcome hall, lessons, game, and modal pages.
             add(VrUiAtlas.outsideWarning, offset(state.headPose, 0.0, .22, -.90), .42, .056)
         }
-        return VrRenderFrame(uiBitmap = texture, hudBitmap = hudTexture, uiQuads = quads.toFloatArray())
+        return VrRenderFrame(uiBitmap = texture, uiBitmapY = if (mapPatch) panelRegion.y else 0,
+            hudBitmap = hudTexture, uiQuads = quads.toFloatArray())
     }
 
     /** No retained Bitmap: the caller/native uploader owns each non-null frame bitmap. */
@@ -764,35 +801,83 @@ class VrUiRenderer {
         canvas.restore()
     }
 
-    private fun normalized(value: Double) = if (value.isFinite()) ((value % 360.0) + 360.0) % 360.0 else 0.0
-
-    private fun drawAngle(c: Canvas, formatted: String, lesson: Boolean, observationAngle: Int?) {
+    private fun drawAngle(c: Canvas, formatted: String, lesson: Boolean, observationAngle: Int?, contact: FoldHud.Contact?) {
         val p = theme.palette
-        Ink.card(c, 300f, 72f, p)
-        Ink.box(c, 14f, 7f, 48f, 35f, p.accent)
-        Ink.center(c, "θ", 31f, 21f, Ink.paint(24f, p.onAccent, true))
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        paint.color = p.onAccent
+        c.drawCircle(80f, 80f, 78f, paint)
+        paint.color = p.surface
+        c.drawCircle(80f, 80f, 55f, paint)
+        paint.style = Paint.Style.STROKE
+        paint.strokeWidth = 1.5f
+        paint.color = p.line
+        c.drawCircle(80f, 80f, 55f, paint)
+        c.drawCircle(80f, 80f, 78f, paint)
+
+        c.save()
+        c.translate(80f, 80f)
+        for (i in 0 until 24) {
+            val major = i % 6 == 0
+            paint.color = if (i % 3 == 0) 0xfffafaf5.toInt() else 0xffbbc3b9.toInt()
+            paint.strokeWidth = if (major) 3.5f else 2f
+            val length = if (major) 14f else if (i % 3 == 0) 10f else 6f
+            c.drawLine(0f, -74f, 0f, -74f + length, paint)
+            c.rotate(15f)
+        }
+        c.restore()
+
+        if (contact != null) {
+            // The dial runs clockwise from the top. Android arcs start at three o'clock.
+            for (arc in SliceDial.arcs(contact)) {
+                paint.color = if (arc.connected) 0xff63e9c2.toInt() else 0xff89d6ff.toInt()
+                paint.strokeWidth = if (arc.connected) 6f else 3f
+                c.drawArc(20f, 20f, 140f, 140f, arc.start - 90f, arc.sweep, false, paint)
+            }
+        }
+        paint.style = Paint.Style.FILL
+        paint.color = p.accent
+        c.drawCircle(80f, 49f, 14f, paint)
+        Ink.center(c, "θ", 80f, 49f, Ink.paint(22f, p.onAccent, true))
+        Ink.center(c, formatted, 80f, 79f, Ink.paint(26f, p.ink, true, true), 100f)
         val label = when {
             lesson -> "示意角"
+            contact != null -> contact.label
             observationAngle != null -> "观察 ${observationAngle}°"
             else -> "切片角"
         }
-        Ink.text(c, label, 58f, 28f, Ink.paint(18f, p.muted, true))
-        val number = Ink.paint(31f, p.ink, true, true)
-        Ink.text(c, formatted, 286f - number.measureText(formatted), 33f, number)
-
-        // The live indicator overlays this rail at y=43. Dark backing keeps the yellow trace visible.
-        Ink.box(c, 14f, 40f, 286f, 46f, p.onAccent)
-        for (i in 0..4) {
-            val x = 14f + 68f * i
-            Ink.box(c, x - .7f, 46f, x + .7f, if (i % 2 == 0) 51f else 49f, p.line)
+        val ink = when {
+            contact == null -> p.muted
+            contact.active.isEmpty() -> p.warning
+            else -> p.success
         }
-        val scale = Ink.paint(14f, p.muted, mono = true)
-        Ink.text(c, "0°", 14f, 66f, scale)
-        Ink.text(c, "180°", 150f - scale.measureText("180°") / 2, 66f, scale)
-        Ink.text(c, "360°", 286f - scale.measureText("360°"), 66f, scale)
+        Ink.center(c, label, 80f, 106f, Ink.paint(17f, ink, true), 78f)
     }
 
-    private fun drawLesson(c: Canvas, status: VrLessonStatus, keyboardMode: Boolean, interactionHint: String) {
+    /** The pointers ride the dark bezel, leaving the centre clear at every angle. */
+    private fun drawNeedle(c: Canvas) {
+        val p = theme.palette
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        fun pointer(tip: Float, base: Float, halfWidth: Float, color: Int) {
+            val path = Path().apply {
+                moveTo(12f, tip)
+                lineTo(12f + halfWidth, base)
+                lineTo(12f - halfWidth, base)
+                close()
+            }
+            paint.style = Paint.Style.STROKE
+            paint.strokeWidth = 2.5f
+            paint.strokeJoin = Paint.Join.ROUND
+            paint.color = p.onAccent
+            c.drawPath(path, paint)
+            paint.style = Paint.Style.FILL
+            paint.color = color
+            c.drawPath(path, paint)
+        }
+        pointer(3f, 24f, 10f, p.accent)
+        pointer(155f, 138f, 6f, p.line)
+    }
+
+    private fun drawLesson(c: Canvas, status: VrLessonStatus, interactionHint: String) {
         val p = theme.palette
         Ink.card(c, 900f, 240f, p)
         val badgeEdge = Ink.badge(c, "讲解 ${status.stepIndex + 1} / ${status.stepCount}", 19f, 8f, p.selected, p.onSelected)
@@ -805,10 +890,9 @@ class VrUiRenderer {
 
         Ink.footer(c, 900f, 240f, 171f, p)
         val next = if (status.stepIndex == status.stepCount - 1) "开始探索" else "下一步"
-        val hint = status.gesture?.hint ?: if (status.animating) "演示结束后可点「$next」" else "可绕着模型观察，准备好后点「$next」"
+        val hint = status.gestureHint ?: if (status.animating) "先看完这段演示，再点「$next」。" else "不着急，绕着模型看看。准备好了就点「$next」。"
         Ink.text(c, hint, 22f, 200f, Ink.paint(21f, p.ink, true), 856f)
-        val controls = if (keyboardMode) "N $next    B 上一步    R 重播" else interactionHint
-        Ink.text(c, controls, 22f, 227f, Ink.paint(18f, p.muted), 856f)
+        Ink.text(c, interactionHint, 22f, 227f, Ink.paint(18f, p.muted), 856f)
     }
 
     private fun drawComparisonLabel(c: Canvas, label: VrComparisonLabel) {
@@ -821,6 +905,7 @@ class VrUiRenderer {
 
     private fun drawObjectives(c: Canvas, status: VrTutorialStatus) {
         val p = theme.palette
+        status.fold?.let { return drawFoldHud(c, status, it, p) }
         val nodes = status.objectives
         if (status.completed) {
             Ink.card(c, 640f, 126f, p)
@@ -855,28 +940,90 @@ class VrUiRenderer {
 
     private fun drawGuideButton(c: Canvas, button: VrGuideButton) {
         val p = theme.palette
-        val hovered = button.pointer != null
-        Ink.button(c, 360f, 88f, if (hovered) p.selected else p.raised,
-            if (hovered) p.ink else p.line, hovered)
-        Ink.box(c, 4f, 17f, 9f, 71f, p.accent)
-        val label = if (button.open) "收起三维教程" else "显示三维教程"
-        val ink = if (hovered) p.onSelected else p.ink
-        Ink.center(c, label, if (button.keyboardMode) 166f else 183f, 44f, Ink.paint(32f, ink, true))
-        if (button.keyboardMode) Ink.center(c, "H", 319f, 44f, Ink.paint(23f, ink, true, mono = true))
+        val layout = button.layout
+        for (rect in layout.buttons) {
+            val map = rect.action == PalmAction.TOGGLE_REFERENCE
+            val hovered = rect.action == button.hover
+            val width = (layout.widthDp * rect.width).toFloat()
+            c.save()
+            c.translate((layout.widthDp * rect.left).toFloat(), 0f)
+            Ink.button(c, width, 88f, if (hovered) p.selected else p.raised,
+                if (hovered) p.ink else p.line, hovered)
+            Ink.box(c, 4f, 17f, 9f, 71f, p.accent)
+            val ink = if (hovered) p.onSelected else p.ink
+            Ink.center(c, if (map) button.mapLabel else button.label, width / 2 + 3f, 44f,
+                Ink.paint(if (button.fold || button.stoneHintTier != null || button.sectionMapOpen != null) 27f else 32f, ink, true), width - 14f)
+            c.restore()
+        }
     }
 
-    private fun drawCueCaption(c: Canvas, caption: String) {
+    private fun drawCueCaption(c: Canvas, caption: String, outline: Boolean) {
         val ink = Ink.paint(19f, Color.WHITE, true)
         ink.setShadowLayer(2.5f, 0f, 1f, Color.BLACK)
         val lines = StaticLayout.Builder.obtain(caption, 0, caption.length, ink, 630)
             .setAlignment(Layout.Alignment.ALIGN_CENTER).setIncludePad(false).build()
         c.save()
         c.translate(5f, (56 - lines.height) * .5f)
+        if (outline) {
+            // Bright landmarks and door frames can pass behind the floating caption.
+            ink.style = Paint.Style.STROKE
+            ink.strokeJoin = Paint.Join.ROUND
+            ink.strokeWidth = 3.4f
+            ink.color = 0xe6152224.toInt()
+            lines.draw(c)
+            ink.clearShadowLayer()
+            ink.style = Paint.Style.FILL
+            ink.color = Color.WHITE
+        }
         lines.draw(c)
         c.restore()
     }
 
+    private fun drawFoldHud(c: Canvas, status: VrTutorialStatus, fold: FoldHud, p: UiPalette) {
+        Ink.card(c, 640f, 184f, p)
+        val edge = Ink.badge(c, status.levelCode, 14f, 6f, p.selected, p.onSelected)
+        Ink.fitLine(c, status.title, edge + 10f, 28f, 232f - edge, Ink.paint(22f, p.ink, true))
+        if (status.completed) {
+            Ink.badge(c, "已完成", 248f, 6f, p.success, p.surface)
+        }
+        Ink.center(c, "反转 ${fold.flips} 次", 422f, 21f, Ink.paint(19f, p.ink, true), 135f)
+        Ink.center(c, "● 亮   ○ 灭", 560f, 21f, Ink.paint(19f, p.muted, true))
+
+        // The same letter occupies the same column on each side, even when its lamp is off.
+        fun lamps(left: Float, label: String, rule: String) {
+            Ink.box(c, left, 41f, left + 300f, 79f, p.inset)
+            Ink.center(c, label, left + 48f, 60f, Ink.paint(19f, p.ink, true))
+            val letter = Ink.paint(23f, p.ink, true, mono = true)
+            val circle = Paint(Paint.ANTI_ALIAS_FLAG).apply { strokeWidth = 2.6f }
+            rule.forEachIndexed { i, symbol ->
+                val x = left + 108f + i * 49f
+                val lit = symbol.isUpperCase()
+                Ink.center(c, symbol.uppercase(), x, 60f, letter)
+                circle.style = if (lit) Paint.Style.FILL else Paint.Style.STROKE
+                circle.color = if (lit) p.success else p.muted
+                c.drawCircle(x + 20f, 60f, if (lit) 8f else 6.7f, circle)
+            }
+        }
+        lamps(14f, "当前灯态", fold.lamps)
+        lamps(326f, "出口要求", fold.target)
+
+        val historyLabel = if (fold.flips > FoldHud.HISTORY_LIMIT) "近${FoldHud.HISTORY_LIMIT}次" else "反转记录"
+        Ink.text(c, historyLabel, 16f, 103f, Ink.paint(18f, p.muted, true))
+        Ink.fitLine(c, fold.history.ifEmpty { "—" }, 108f, 103f, 516f, Ink.paint(19f, p.ink, true, mono = true))
+        Ink.footer(c, 640f, 184f, 112f, p)
+        Ink.paragraph(c, fold.message, 20f, 117f, 600, 62, Ink.paint(21f, p.ink, true))
+    }
+
     private fun drawPanel(c: Canvas, state: VrPanelState) {
+        if (SettingsRenderer.drawPanel(c, state)) return
+        state.foldMap?.let {
+            Ink.card(c, state.layout.widthDp.toFloat(), it.visibleHeightDp.toFloat(), state.theme.palette)
+            when (it) {
+                is FoldMap -> FoldMapRenderer.draw(c, it, state.theme)
+                is SectionMap -> SectionMapRenderer.draw(c, it, state.theme)
+            }
+            return
+        }
         state.map?.let {
             WelcomeRouteArt.board(c, state, it)
             return
@@ -886,11 +1033,12 @@ class VrUiRenderer {
         val height = state.layout.heightDp.toFloat()
         Ink.card(c, width, height, p)
         state.handGuideTitle?.let { title ->
+            val headingWidth = width - 38f
             Ink.box(c, 1f, 13f, 6f, 46f, p.accent)
-            Ink.fitLine(c, title, 19f, 43f, width - 38f, Ink.paint(31f, p.ink, true))
+            Ink.fitLine(c, title, 19f, 43f, headingWidth, Ink.paint(31f, p.ink, true))
             if (state.handGuideReminder) {
                 val red = if (state.theme == UiThemeMode.DARK) 0xffff8387.toInt() else 0xffa9262d.toInt()
-                Ink.fitLine(c, "如果是第一次游玩，务必参与这个教程。", 19f, 72f, width - 38f,
+                Ink.fitLine(c, "首次游玩，请完成手势或手柄练习。", 19f, 72f, headingWidth,
                     Ink.paint(22f, red, true))
             }
             val top = if (state.handGuideReminder) 86f else 66f
@@ -905,16 +1053,17 @@ class VrUiRenderer {
             Ink.fitLine(c, if (review) "检查活动区" else if (drawing) "绘制活动区" else "设置活动区",
                 18f, 37f, width - 36f, Ink.paint(28f, p.ink, true))
             if (drawing) {
-                Ink.fitLine(c, if (review) "查看地面轮廓，确认后用于本次游戏。" else "指向地面，按住扳机或捏合，沿空地边缘画一圈后松开。",
+                Ink.fitLine(c, if (review) "查看地面轮廓，确认后用于本次游戏。" else "${InputHints.AREA_HINT}，画一圈后松开。",
                     18f, 75f, width - 36f, Ink.paint(20f, p.ink))
                 Ink.paragraph(c, state.areaInstruction, 18f, 91f, width.toInt() - 36, 76, Ink.paint(21f, p.ink, true))
             } else {
+                Ink.fitLine(c, InputHints.AREA_HINT, 189f, 35f, width - 207f, Ink.paint(19f, p.muted, true))
                 Ink.fitLine(c, state.areaInstruction,
                     18f, 76f, width - 36f, Ink.paint(21f, p.ink))
             }
             return
         }
-        val hint = if (state.debugMode) "Tab 选择 · Enter 确认 · M 收起" else state.interactionHint
+        val hint = state.interactionHint
         if (state.groupTitle != null || state.chapterItems.isNotEmpty()) {
             val title = state.groupTitle?.let { "第 ${state.groupIndex + 1} 章 · $it" } ?: "关卡路线"
             val counter = if (state.groupTitle != null) "${state.completedCount} / ${state.levelItems.size} 已完成" else ""
@@ -923,14 +1072,13 @@ class VrUiRenderer {
             Ink.text(c, title, 20f, 37f, Ink.paint(29f, p.ink, true), countX - 32f)
             Ink.text(c, counter, countX, 35f, small)
             Ink.line(c, 20f, 56f, width - 20f, p.line)
-            Ink.text(c, if (state.debugMode) "数字键选择 · Esc 返回 · Tab / Enter 确认" else hint,
+            Ink.text(c, hint,
                 20f, height - 9f, Ink.paint(16f, p.muted), width - 40f)
         } else {
             // These short panels are held at arm’s length. Keep the guidance in a single high-contrast header.
-            val header = if (state.hoveredAction == PalmAction.DRAW_AREA) "重新绘制本次游戏的活动区"
-                else state.header?.takeUnless { state.debugMode } ?: hint
+            val header = state.header ?: hint
             Ink.box(c, 1f, 11f, 6f, 34f, p.accent)
-            val headerWidth = if (state.layout === PalmPanelLayout.game) width * .64f else width - 30f
+            val headerWidth = width - 30f
             Ink.fitLine(c, header, 16f, 32f, headerWidth, Ink.paint(19f, p.ink, true))
         }
     }
@@ -940,6 +1088,7 @@ class VrUiRenderer {
             WelcomeRouteArt.button(c, action, state, width, height)
             return
         }
+        if (SettingsRenderer.drawButton(c, action, state, width, height)) return
         val p = state.theme.palette
         val item = state.levelItem(action)
         val chapter = state.chapterItem(action)
@@ -992,17 +1141,14 @@ class VrUiRenderer {
             PalmAction.TOGGLE_REFERENCE -> state.referenceLabel
             PalmAction.DRAW_AREA -> "绘制活动区"
             PalmAction.CONFIRM_AREA -> "确认活动区"
-            PalmAction.HAND_SETTINGS -> "手势设置"
-            PalmAction.SELECT_PINCH -> "射线捏合"
-            PalmAction.SELECT_POKE -> "直接戳按"
-            PalmAction.SELECT_DWELL -> "悬停选择"
-            PalmAction.SELECT_CONTROLLER -> "手柄或键盘"
+            PalmAction.HOME -> return Ink.home(c, foreground, width, height)
+            PalmAction.SELECT_CONTROLLER -> "改用手柄"
             PalmAction.TOGGLE_THEME -> return Ink.themeSwitch(c, state.theme, foreground, width, height)
             PalmAction.CONTEXT -> state.contextLabel
             PalmAction.LEVEL_LIST -> "关卡路线"
             PalmAction.BACK -> when {
                 state.handGuideSkippable -> "跳过引导"
-                state.layout == PalmPanelLayout.reviewBoundary -> "重新绘制"
+                state.layout === PalmPanelLayout.reviewBoundary -> "重新绘制"
                 else -> "返回"
             }
             PalmAction.PREVIOUS_GROUP -> "前序"
@@ -1075,6 +1221,32 @@ internal object Ink {
         paint.style = Paint.Style.STROKE
         paint.strokeWidth = if (active) 2.5f else 1.5f
         c.drawPath(shape, paint)
+    }
+
+    /** A shared house symbol keeps the exit distinct from Back, Cancel and Restart. */
+    fun home(c: Canvas, ink: Int, width: Float, height: Float) {
+        val label = "返回主页"
+        val size = minOf(27f, height * .50f, (width - 8f) / 5.4f)
+        val type = paint(size, ink, true)
+        val left = (width - type.measureText(label) - 1.35f * size) * .5f
+        val mid = height * .5f
+        text(c, label, left + 1.35f * size, mid - (type.ascent() + type.descent()) * .5f, type)
+        c.save()
+        c.translate(left, mid)
+        c.scale(size / 20f, size / 20f)
+        val house = Path().apply {
+            moveTo(0f, 0f); lineTo(10f, -9f); lineTo(20f, 0f)
+            moveTo(3f, -2f); lineTo(3f, 8f); lineTo(8f, 8f); lineTo(8f, 2f)
+            lineTo(12f, 2f); lineTo(12f, 8f); lineTo(17f, 8f); lineTo(17f, -2f)
+        }
+        c.drawPath(house, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = ink
+            style = Paint.Style.STROKE
+            strokeWidth = 2f
+            strokeJoin = Paint.Join.ROUND
+            strokeCap = Paint.Cap.ROUND
+        })
+        c.restore()
     }
 
     fun themeSwitch(c: Canvas, current: UiThemeMode, ink: Int, width: Float, height: Float) {

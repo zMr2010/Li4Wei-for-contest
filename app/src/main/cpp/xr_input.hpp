@@ -14,11 +14,17 @@
 class XrGameInput {
 public:
     static constexpr size_t jointPositionFloats = XR_HAND_JOINT_COUNT_EXT * 3;
+#ifdef LI4WEI_CAPTURE
+    // Preserve the game prefix and append flags, radius and XYZW per joint, then source.
+    static constexpr size_t handFloats = jointPositionFloats + 4 + XR_HAND_JOINT_COUNT_EXT * 6 + 1;
+#else
+    static constexpr size_t handFloats = jointPositionFloats + 4;
+#endif
     struct Sample {
         // Input channels 0..5, bound haptic hands, last delivery result, and two aim rays.
         std::array<float, 24> controls{};
         // Positions followed by the optional palm orientation, xyzw. All zero means unavailable.
-        std::array<std::array<float, jointPositionFloats + 4>, 2> joints{};
+        std::array<std::array<float, handFloats>, 2> joints{};
         std::array<bool, 2> handValid{};
     };
     XrInstance instance = XR_NULL_HANDLE;
@@ -203,10 +209,18 @@ public:
                 info.action=stick;XrActionStateVector2f axis{XR_TYPE_ACTION_STATE_VECTOR2F};
                 if(XR_SUCCEEDED(xrGetActionStateVector2f(session,&info,&axis))&&axis.isActive){
                     if(hand==0){out.controls[2]=axis.currentState.x;out.controls[3]=axis.currentState.y;}
-                    else out.controls[4]=axis.currentState.x;
+                    else {
+                        out.controls[4]=axis.currentState.x;
+#ifdef SIXTH_FACE_XR
+                        // This seated viewer also supports just the right controller.
+                        if (std::abs(axis.currentState.y) > std::abs(out.controls[3]))
+                            out.controls[3]=axis.currentState.y;
+#endif
+                    }
                 }
                 if(boolean(menu,hand))mask|=1;
-                if(boolean(activate,hand))mask|=2;
+                // Keep A (focused control) distinct from a right trigger/select ray (bit 2).
+                if(boolean(activate,hand))mask|=128;
                 selectPressed[hand] = boolean(select,hand);
                 triggerPressed[hand] = scalar(trigger,hand) > .65f;
                 if (location.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT) {
@@ -245,12 +259,31 @@ public:
                 std::array<XrHandJointLocationEXT,XR_HAND_JOINT_COUNT_EXT> joints{};
                 XrHandJointLocationsEXT locations{XR_TYPE_HAND_JOINT_LOCATIONS_EXT};locations.jointCount=joints.size();locations.jointLocations=joints.data();
                 XrHandJointsLocateInfoEXT locate{XR_TYPE_HAND_JOINTS_LOCATE_INFO_EXT};locate.baseSpace=base;locate.time=time;
+#ifdef LI4WEI_CAPTURE
+                XrHandTrackingDataSourceStateEXT source{XR_TYPE_HAND_TRACKING_DATA_SOURCE_STATE_EXT};
+                if (handDataSourceSupported) locations.next = &source;
+#endif
                 if(XR_FAILED(locateJoints(trackers[hand],&locate,&locations))||!locations.isActive)continue;
+#ifdef LI4WEI_CAPTURE
+                if (source.isActive && source.dataSource == XR_HAND_TRACKING_DATA_SOURCE_CONTROLLER_EXT) continue;
+                out.joints[hand].back() = source.isActive ? 1.f : 0.f;
+                // A fist often hides the index. Keep an active frame, including missing joints.
+                out.handValid[hand] = true;
+#endif
                 // Let the gesture adapter decide which joints it needs. Losing a distal joint
                 // or an unused metacarpal must not cancel a tracked thumb/index drag.
                 for (size_t joint = 0; joint < joints.size(); ++joint) {
                     const auto& location = joints[joint];
                     const auto& p = location.pose.position;
+#ifdef LI4WEI_CAPTURE
+                    auto* extra = out.joints[hand].data() + jointPositionFloats + 4 + 6 * joint;
+                    extra[0] = static_cast<float>(location.locationFlags);
+                    extra[1] = location.radius;
+                    if (location.locationFlags & XR_SPACE_LOCATION_ORIENTATION_VALID_BIT) {
+                        const auto& q = location.pose.orientation;
+                        extra[2] = q.x; extra[3] = q.y; extra[4] = q.z; extra[5] = q.w;
+                    }
+#endif
                     auto* xyz = out.joints[hand].data() + joint * 3;
                     if ((location.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT) &&
                         std::isfinite(p.x) && std::isfinite(p.y) && std::isfinite(p.z)) {
@@ -261,9 +294,10 @@ public:
                         std::fill_n(xyz, 3, std::numeric_limits<float>::quiet_NaN());
                     }
                 }
+#ifndef LI4WEI_CAPTURE
                 const auto& positions = out.joints[hand];
-                out.handValid[hand] = std::isfinite(positions[XR_HAND_JOINT_THUMB_TIP_EXT * 3]) &&
-                                      std::isfinite(positions[XR_HAND_JOINT_INDEX_TIP_EXT * 3]);
+                out.handValid[hand] = std::isfinite(positions[XR_HAND_JOINT_INDEX_TIP_EXT * 3]);
+#endif
                 const auto& palm = joints[XR_HAND_JOINT_PALM_EXT];
                 if (!(palm.locationFlags & XR_SPACE_LOCATION_ORIENTATION_VALID_BIT)) continue;
                 const auto& q = palm.pose.orientation;

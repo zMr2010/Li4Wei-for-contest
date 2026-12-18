@@ -7,8 +7,13 @@ import com.fourthward.game.core.LevelCatalog
 import com.fourthward.game.core.LevelProgress
 import com.fourthward.game.core.TutorialLevel
 
+internal fun uiPreferencesFor(context: Context): SharedPreferences =
+    context.applicationContext.getSharedPreferences("ui_preferences", Context.MODE_PRIVATE)
+
 /** Stores clears and the most recently entered level by stable ID. */
-class LevelProgressStore internal constructor(private val preferences: SharedPreferences) {
+class LevelProgressStore internal constructor(
+    private val preferences: SharedPreferences,
+) {
     constructor(context: Context) : this(
         context.applicationContext.getSharedPreferences(PREFERENCES_NAME, Context.MODE_PRIVATE),
     )
@@ -62,6 +67,39 @@ class LevelProgressStore internal constructor(private val preferences: SharedPre
             .putBoolean(KEY_LAST_LEVEL_LESSON, showLesson)
             .commit()
         if (!saved) Log.e(TAG, "Could not save current level: $levelId")
+    }
+
+    /** Called on the serialized XR frame. Only restart once both files have reached disk. */
+    internal fun clearUserData(ui: SharedPreferences): Boolean {
+        val oldUi = ui.all
+        val oldProgress = preferences.all
+        // commit() updates the in-process cache even on a failed write. Restore both
+        // snapshots on failure so the current session can still save and retry.
+        if (!ui.commitContents()) {
+            ui.commitContents(oldUi)
+            return false
+        }
+        if (!preferences.commitContents()) {
+            preferences.commitContents(oldProgress)
+            ui.commitContents(oldUi)
+            return false
+        }
+        return true
+    }
+
+    private fun SharedPreferences.commitContents(contents: Map<String, *>? = null): Boolean = try {
+        val editor = edit().clear()
+        if (contents != null) for ((key, value) in contents) when (value) {
+            is String -> editor.putString(key, value)
+            is Set<*> -> editor.putStringSet(key, value.filterIsInstance<String>().toSet())
+            is Boolean -> editor.putBoolean(key, value)
+            is Int -> editor.putInt(key, value)
+            is Long -> editor.putLong(key, value)
+            is Float -> editor.putFloat(key, value)
+        }
+        editor.commit()
+    } catch (_: RuntimeException) {
+        false
     }
 
     private companion object {

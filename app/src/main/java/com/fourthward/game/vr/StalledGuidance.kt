@@ -22,7 +22,7 @@ internal class StalledGuidance {
     private var bestRemaining = Double.POSITIVE_INFINITY
     private var cue: GuidanceCue? = null
     private var assistanceAge: Double? = null
-    private var rotationHintGiven = false
+    private val narratedTurns = mutableSetOf<String>()
     var rotationHintStarted = false; private set
     val reveal get() = ((assistanceAge ?: 0.0) / .75).coerceIn(0.0, 1.0)
 
@@ -31,6 +31,21 @@ internal class StalledGuidance {
     fun update(game: FourthwardGame, dt: Double, active: Boolean): GuidanceCue? {
         rotationHintStarted = false
         if (game.completed) return null
+        game.stoneRun?.let { run ->
+            if (!active || game.hintTier != 3) {
+                assistanceAge = null
+                return null
+            }
+            val path = run.approach(game.playerFootWorld(), game.frame) ?: return null
+            assistanceAge = (assistanceAge ?: .0) + dt
+            if (path.angle != .0) return GuidanceCue.Turn(sign(path.angle))
+            // Indicate just the next metre. On a push the trail ends before the stone face.
+            val delta = Vec3(path.delta.dot(game.frame.right), .0, path.delta.w)
+            val length = delta.length()
+            val reach = if (path.pushing) length - StoneWorld.HALF else length
+            if (reach < .04) return null
+            return GuidanceCue.Walk(delta * (min(1.35, reach) / length))
+        }
         val feet = game.playerFootWorld()
         val reached = game.completedCheckpointIds
         if (checkpointCount != reached.size || observation != game.observationStep) {
@@ -66,27 +81,13 @@ internal class StalledGuidance {
             val error = Math.IEEEremainder(Math.toRadians(degrees) - game.frame.angleRadians, 2 * PI)
             trackWandering(feet, sampledSeconds, abs(error), Math.toRadians(12.0))
             if (assistanceAge != null && abs(error) > Math.toRadians(5.0)) GuidanceCue.Turn(sign(error)) else null
-        } else if (game.level.motionTopic != null) {
-            // Recover the original observation plane even after translating in the hidden Y dimension.
-            val normal = SliceFrame(game.level.startAngleRadians).normal
-            val offset = (feet - game.level.start).dot(normal)
-            val error = Math.IEEEremainder(game.level.startAngleRadians - game.frame.angleRadians, PI)
-            trackWandering(feet, sampledSeconds, abs(offset) + abs(error), .35)
-            when {
-                assistanceAge == null -> null
-                abs(offset) > .10 -> towards(game, normal * -offset)
-                abs(error) > .035 -> GuidanceCue.Turn(sign(error))
-                else -> null // The active observation will advance on the next passage.
-            }
         } else {
             val next = routeStep(feet)
             trackWandering(feet, sampledSeconds, next.remaining, .45)
             if (assistanceAge != null) towards(game, next.target - feet) else null
         }
-        if (cue is GuidanceCue.Turn && !rotationHintGiven) {
-            rotationHintStarted = true
-            rotationHintGiven = true
-        }
+        // Keep the visual arc available on every visit, but never nag after a retry or detour.
+        rotationHintStarted = cue is GuidanceCue.Turn && narratedTurns.add(game.level.id)
         return cue
     }
 
@@ -98,7 +99,6 @@ internal class StalledGuidance {
         travel = 0.0
         cue = null
         assistanceAge = null
-        rotationHintGiven = false
     }
 
     private fun trackWandering(feet: Vec4, dt: Double, remaining: Double, progressStep: Double) {
@@ -209,7 +209,7 @@ internal class StalledGuidance {
         // vectors to a checkpoint behind a partition would otherwise lead players into it.
         val bends = when (level.id) {
             "around" -> listOf(p(0.0, 1.2, 0.0), p(0.0, 1.2, -3.2), p(0.0, 0.0, -3.2))
-            "crossed-portals", "motion-follow" -> listOf(p(target.x, target.y, from.w))
+            "crossed-portals" -> listOf(p(target.x, target.y, from.w))
             "hidden-gallery" -> when (reached.size) {
                 0 -> listOf(p(from.x, from.y, target.w))
                 1 -> listOf(p(target.x, from.y, from.w))

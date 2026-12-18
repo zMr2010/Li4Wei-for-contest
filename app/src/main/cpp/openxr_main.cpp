@@ -19,8 +19,16 @@
 #include "xr_input.hpp"
 #include "play_area_passthrough.hpp"
 #include "pico_system_boundary.hpp"
+#ifdef LI4WEI_ROOM_SCAN
+#include "room_sensing.hpp"
+#endif
 #include "tracked_hands.hpp"
 #include <deque>
+#if defined(SIXTH_FACE_XR)
+#include "director.h"
+#elif defined(LI4WEI_MATERIAL_REVIEW)
+#include "review_pass.h"
+#endif
 
 #define INFO(...) __android_log_print(ANDROID_LOG_INFO, "FourthwardXR", __VA_ARGS__)
 #define ERROR(...) __android_log_print(ANDROID_LOG_ERROR, "FourthwardXR", __VA_ARGS__)
@@ -239,6 +247,11 @@ void main(){
     vec2 quadDx = dFdx(vQuadPoint);
     vec2 quadDy = dFdy(vQuadPoint);
     vec4 c = vHud == 1 ? textureGrad(uHud, vUv, dx, dy) : textureGrad(uTexture, vUv, dx, dy);
+    // Only the peripheral folded-room map requests a soft sample. Keep HUD type
+    // and focused maps sharp. The negative W code reuses the otherwise idle model lane.
+    if (vRingProgress < -1.0 && vHud == 0) {
+        c = mix(c, textureLod(uTexture, vUv, 1.25), clamp(-vRingProgress - 1.0, 0.0, 1.0));
+    }
     if (uLinearize && c.a > 0.0001) c.rgb = linear(c.rgb / c.a) * c.a;
     float coverage = 1.0;
     if (vRingProgress >= 0.0) {
@@ -246,6 +259,31 @@ void main(){
         coverage = ringCoverage(vQuadPoint, clamp(vRingProgress, 0.0, 1.0), aa);
     }
     outColor = c * (clamp(vOpacity, 0.0, 1.0) * coverage);
+}
+)";
+const char* cinemaVertex = R"(#version 300 es
+uniform mat4 uMvp;
+uniform mat4 uUv;
+const vec2 corners[4] = vec2[4](vec2(0,0), vec2(1,0), vec2(0,1), vec2(1,1));
+out vec2 vUv;
+void main(){
+    vec2 corner = corners[gl_VertexID];
+    gl_Position = uMvp * vec4(corner - .5, 0, 1);
+    // SurfaceTexture supplies the crop and vertical flip for bottom-left-origin coordinates.
+    vUv = (uUv * vec4(corner, 0, 1)).xy;
+}
+)";
+const char* cinemaFragment = R"(#version 300 es
+#extension GL_OES_EGL_image_external_essl3 : require
+precision highp float;
+in vec2 vUv;
+uniform highp samplerExternalOES uMovie;
+uniform float uOpacity;
+out vec4 outColor;
+void main(){
+    vec3 c = clamp(texture(uMovie, vUv).rgb, 0.0, 1.0);
+    vec3 linear = mix(c/12.92, pow((c+.055)/1.055, vec3(2.4)), step(vec3(.04045), c));
+    outColor = vec4(linear, 1.0) * uOpacity;
 }
 )";
 const char* presentVertex = R"(#version 300 es
@@ -273,8 +311,13 @@ precision highp float;
 in vec2 vRay;
 uniform vec4 uTint;
 uniform vec2 uPeripheralExtent;
+uniform float uSceneFade;
 out vec4 outColor;
 void main() {
+    if (uSceneFade > 0.0) {
+        outColor = vec4(0.0, 0.0, 0.0, uSceneFade);
+        return;
+    }
     // Both eyes share this angular contour. The center and far corners stay clear.
     vec2 p = abs(vRay / uPeripheralExtent);
     float radius = pow(dot(pow(p, vec2(2.5)), vec2(1.0)), .4);
@@ -290,6 +333,64 @@ struct Swapchain {
     std::vector<GLuint> framebuffers;
 };
 enum class EyeResolve { Direct, RenderToTexture, Blit };
+struct Cinema {
+    GLuint shader = 0, texture = 0;
+    GLint mvpUniform = -1, uvUniform = -1, opacityUniform = -1;
+    Matrix model{}, uv{};
+    float opacity = -1.f;
+    bool ready = false;
+
+    bool active() const { return opacity >= 0.f; }
+
+    void create() {
+        try {
+            shader = program(cinemaVertex, cinemaFragment);
+            mvpUniform = glGetUniformLocation(shader, "uMvp");
+            uvUniform = glGetUniformLocation(shader, "uUv");
+            opacityUniform = glGetUniformLocation(shader, "uOpacity");
+            glUseProgram(shader);
+            glUniform1i(glGetUniformLocation(shader, "uMovie"), 0);
+            glUseProgram(0);
+            glGenTextures(1, &texture);
+            glActiveTexture(GL_TEXTURE0);
+            glBindTexture(GL_TEXTURE_EXTERNAL_OES, texture);
+            glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            glBindTexture(GL_TEXTURE_EXTERNAL_OES, 0);
+            const GLenum error = glGetError();
+            if (!texture || error != GL_NO_ERROR)
+                throw std::runtime_error("External texture creation failed: " + std::to_string(error));
+        } catch (const std::exception& error) {
+            INFO("Cinema unavailable: %s", error.what());
+            close();
+        }
+    }
+
+    void draw(const Matrix& viewProjection) const {
+        glClearColor(0.f, 0.f, 0.f, opacity);
+        glClear(GL_COLOR_BUFFER_BIT);
+        if (!ready || opacity == 0.f) return;
+        const Matrix mvp = multiply(viewProjection, model);
+        glDisable(GL_DEPTH_TEST);
+        glDisable(GL_BLEND);
+        glBindVertexArray(0);
+        glUseProgram(shader);
+        glUniformMatrix4fv(mvpUniform, 1, GL_FALSE, mvp.data());
+        glUniformMatrix4fv(uvUniform, 1, GL_FALSE, uv.data());
+        glUniform1f(opacityUniform, opacity);
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_EXTERNAL_OES, texture);
+        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    }
+
+    void close() {
+        if (texture) glDeleteTextures(1, &texture);
+        if (shader) glDeleteProgram(shader);
+        texture = shader = 0;
+    }
+};
 class Game {
 public:
     android_app* app;
@@ -304,9 +405,51 @@ public:
     PlayAreaPassthrough passthrough;
     bool passthroughActive = false;
     bool alphaBlendSupported = false;
+    Cinema cinema;
+#if defined(SIXTH_FACE_XR)
+    six::Director director;
+    jfieldID reviewState = nullptr;
+    std::array<float, 10> reviewValues{};
+    // A Bluetooth keyboard can operate the same viewer without a paired controller.
+    int keyboardMask = 0;
+    static int32_t keyEvent(android_app* host, AInputEvent* inputEvent) {
+        if (AInputEvent_getType(inputEvent) != AINPUT_EVENT_TYPE_KEY) return 0;
+        int bit = 0;
+        switch (AKeyEvent_getKeyCode(inputEvent)) {
+            case AKEYCODE_A: bit = 128; break;
+            case AKEYCODE_X: bit = 1; break;
+            case AKEYCODE_SPACE: case AKEYCODE_MEDIA_PLAY_PAUSE: bit = 2; break;
+            case AKEYCODE_DPAD_LEFT: bit = 8; break;
+            case AKEYCODE_DPAD_RIGHT: bit = 4; break;
+            case AKEYCODE_R: bit = 32; break;
+            case AKEYCODE_COMMA: bit = 256; break;
+            case AKEYCODE_PERIOD: bit = 512; break;
+#ifdef SIXTH_INK
+            case AKEYCODE_C: bit = 1024; break;
+            case AKEYCODE_G: bit = 2048; break;
+            case AKEYCODE_J: bit = 4096; break;
+#endif
+            default: return 0;
+        }
+        if (AKeyEvent_getAction(inputEvent) == AKEY_EVENT_ACTION_DOWN)
+            static_cast<Game*>(host->userData)->keyboardMask |= bit;
+        return 1;
+    }
+#elif defined(LI4WEI_MATERIAL_REVIEW)
+    six::ReviewPass material;
+    jmethodID reviewSurface = nullptr;
+    std::array<float, 4> finishOrigin{};
+    six::V finishEye{};
+#endif
+    jmethodID cinemaTextureMethod = nullptr;
+    jfieldID cinemaOpacityField = nullptr, cinemaModelField = nullptr, cinemaUvField = nullptr;
     XrReferenceSpaceType trackingSpaceType = XR_REFERENCE_SPACE_TYPE_LOCAL;
     XrExtent2Df stageBounds{};
     PicoSystemBoundary systemBoundary;
+#ifdef LI4WEI_ROOM_SCAN
+    RoomSensing sensing;
+    jmethodID roomRequestMethod=nullptr, roomDataMethod=nullptr;
+#endif
     XrTime nextBoundaryCheck = 0;
     jmethodID boundaryChangedMethod = nullptr;
     std::deque<XrEventDataReferenceSpaceChangePending> spaceChanges;
@@ -336,6 +479,9 @@ public:
     bool calibrationPreview = false;
     GLuint feedbackProgram = 0;
     GLint feedbackTint = -1, feedbackFov = -1, feedbackExtent = -1;
+    GLint feedbackFade = -1;
+    float sceneFade = 0.f;
+    jfieldID sceneFadeField = nullptr;
     GLuint boundaryVao = 0, boundaryVbo = 0;
     GLsizei boundaryCount = 0;
     jfieldID boundaryField = nullptr;
@@ -347,7 +493,9 @@ public:
     GLsizei worldAnnotationFirst = 0, referenceCount = 0, referencePlaneFirst = 0;
     GLsizei effectsCount = 0;
     GLsizei sandboxCount = 0;
-    bool textureReady = false, hudReady = false;
+    struct AtlasSize { uint32_t width = 0, height = 0; };
+    AtlasSize uiSize, hudSize;
+    jfieldID bitmapYField = nullptr;
     std::vector<float> quads;
     enum InputArray { Head, LeftHand, RightHand, Controls, InputArrayCount };
     std::array<jfloatArray, InputArrayCount> inputArrays{};
@@ -366,7 +514,7 @@ public:
     XrTime previousTime = 0;
     uint64_t frames = 0;
     FrameStats frameStats;
-    uint64_t textureUploads = 0, hudUploads = 0;
+    uint64_t textureUploads = 0, hudUploads = 0, atlasPatches = 0;
     uint64_t worldUploads = 0, referenceUploads = 0;
     XrVector3f lastLoggedHead{999,999,999};
     XrGameInput input;
@@ -388,10 +536,24 @@ public:
         jobject local = env->CallObjectMethod(app->activity->clazz, getter); javaCheck("getGameBridge");
         bridge = env->NewGlobalRef(local); env->DeleteLocalRef(local); env->DeleteLocalRef(activityClass);
         jclass bridgeClass = env->GetObjectClass(bridge);
+#ifdef LI4WEI_CAPTURE
+        frameMethod = env->GetMethodID(bridgeClass, "frame", "(J[F[F[F[F)Lcom/fourthward/game/vr/VrRenderFrame;");
+#else
         frameMethod = env->GetMethodID(bridgeClass, "frame", "(F[F[F[F[F)Lcom/fourthward/game/vr/VrRenderFrame;");
+#endif
         focusMethod = env->GetMethodID(bridgeClass, "setXrFocused", "(Z)V");
+        cinemaTextureMethod = env->GetMethodID(bridgeClass, "setCinemaTexture", "(I)V");
         spaceChangedMethod = env->GetMethodID(bridgeClass, "playAreaSpaceChanged", "([F)V");
         boundaryChangedMethod = env->GetMethodID(bridgeClass, "systemBoundaryChanged", "([F)V");
+#ifdef LI4WEI_ROOM_SCAN
+        roomRequestMethod=env->GetMethodID(bridgeClass,"roomScanRequest","(I)I");
+        roomDataMethod=env->GetMethodID(bridgeClass,"roomGeometry","(II[F[I[I)V");
+#endif
+#if defined(SIXTH_FACE_XR)
+        reviewState = env->GetFieldID(bridgeClass, "reviewState", "[F");
+#elif defined(LI4WEI_MATERIAL_REVIEW)
+        reviewSurface = env->GetMethodID(bridgeClass, "reviewSurface", "()[F");
+#endif
         javaCheck("frame lookup"); env->DeleteLocalRef(bridgeClass);
     }
     void initEgl() {
@@ -430,14 +592,33 @@ public:
         for (const auto& e: available) INFO("Extension %s", e.extensionName);
         std::vector<const char*> extensions{XR_KHR_ANDROID_CREATE_INSTANCE_EXTENSION_NAME, XR_KHR_OPENGL_ES_ENABLE_EXTENSION_NAME};
         for (const char* e: extensions) if (!supports(e)) throw std::runtime_error(std::string("Missing required extension ")+e);
+#ifdef LI4WEI_CAPTURE
+        constexpr bool supportsSystemBoundary = false;
+#else
         const bool supportsSystemBoundary = supports(PicoSystemBoundary::extension);
+#endif
         if (supportsSystemBoundary) extensions.push_back(PicoSystemBoundary::extension);
+#ifdef LI4WEI_ROOM_SCAN
+        const bool roomMesh=supports(XR_EXT_FUTURE_EXTENSION_NAME) && supports(XR_BD_SPATIAL_SENSING_EXTENSION_NAME)
+            && supports(XR_BD_SPATIAL_MESH_EXTENSION_NAME);
+        const bool roomPlanes=roomMesh && supports(XR_BD_SPATIAL_PLANE_EXTENSION_NAME);
+        if(roomMesh) {
+            extensions.push_back(XR_EXT_FUTURE_EXTENSION_NAME);
+            extensions.push_back(XR_BD_SPATIAL_SENSING_EXTENSION_NAME);
+            extensions.push_back(XR_BD_SPATIAL_MESH_EXTENSION_NAME);
+            if(roomPlanes) extensions.push_back(XR_BD_SPATIAL_PLANE_EXTENSION_NAME);
+        }
+#endif
         const bool supportsLocalFloor = supports(XR_EXT_LOCAL_FLOOR_EXTENSION_NAME);
         if (supportsLocalFloor) extensions.push_back(XR_EXT_LOCAL_FLOOR_EXTENSION_NAME);
         const auto passthroughExtension = std::find_if(available.begin(), available.end(), [](const auto& e) {
             return std::strcmp(e.extensionName, XR_FB_PASSTHROUGH_EXTENSION_NAME) == 0;
         });
+#ifdef LI4WEI_CAPTURE
+        constexpr bool supportsPassthrough = false;
+#else
         const bool supportsPassthrough = passthroughExtension != available.end();
+#endif
         if (supportsPassthrough) extensions.push_back(XR_FB_PASSTHROUGH_EXTENSION_NAME);
         const bool handTracking = supports(XR_EXT_HAND_TRACKING_EXTENSION_NAME);
         if (handTracking) extensions.push_back(XR_EXT_HAND_TRACKING_EXTENSION_NAME);
@@ -470,6 +651,9 @@ public:
         XrSessionCreateInfo sessionInfo{XR_TYPE_SESSION_CREATE_INFO}; sessionInfo.next = &binding; sessionInfo.systemId = system;
         XR_CHECK(xrCreateSession(instance, &sessionInfo, &session));
         if (supportsSystemBoundary) systemBoundary.initialize(instance);
+#ifdef LI4WEI_ROOM_SCAN
+        if(roomMesh) sensing.initialize(instance,session,roomPlanes);
+#endif
         if (supportsPassthrough) passthrough.initialize(instance, system, session, passthroughExtension->extensionVersion);
         XR_CHECK(xrEnumerateEnvironmentBlendModes(instance, system, XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO, 0, &count, nullptr));
         std::vector<XrEnvironmentBlendMode> blendModes(count);
@@ -646,6 +830,7 @@ public:
         feedbackTint = glGetUniformLocation(feedbackProgram, "uTint");
         feedbackFov = glGetUniformLocation(feedbackProgram, "uFovTangents");
         feedbackExtent = glGetUniformLocation(feedbackProgram, "uPeripheralExtent");
+        feedbackFade = glGetUniformLocation(feedbackProgram, "uSceneFade");
         if (msaaFramebuffer) {
             presentProgram = program(presentVertex, presentFragment);
             glUseProgram(presentProgram);
@@ -724,10 +909,21 @@ public:
         glBindBuffer(GL_ARRAY_BUFFER,worldVbo);glBufferData(GL_ARRAY_BUFFER,sizeof(triangle),triangle,GL_STATIC_DRAW);
         worldAnnotationFirst = worldCount = 3;
         glBindVertexArray(0);
+#if defined(SIXTH_FACE_XR)
+        director.create(app->activity->assetManager);
+#elif defined(LI4WEI_MATERIAL_REVIEW)
+        material.create();
+#endif
+        cinema.create();
+        env->CallVoidMethod(bridge, cinemaTextureMethod, static_cast<jint>(cinema.texture));
+        javaCheck("cinema texture");
     }
     void setInputFocus(bool focused){
         if(xrInputFocused==focused)return;
         xrInputFocused=focused;
+#ifdef LI4WEI_ROOM_SCAN
+        if(!focused) sensing.reset();
+#endif
         nextBoundaryCheck = 0;
         if(bridge&&focusMethod){env->CallVoidMethod(bridge,focusMethod,focused?JNI_TRUE:JNI_FALSE);javaCheck("XR input focus");}
     }
@@ -746,7 +942,7 @@ public:
                 INFO("Session state=%d",state);
                 if(state==XR_SESSION_STATE_READY){XrSessionBeginInfo begin{XR_TYPE_SESSION_BEGIN_INFO};begin.primaryViewConfigurationType=XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;XR_CHECK(xrBeginSession(session,&begin));running=true;previousTime=0;refreshStageBounds();}
                 else if(state==XR_SESSION_STATE_FOCUSED){refreshStageBounds();}
-                else if(state==XR_SESSION_STATE_STOPPING){passthroughActive=passthrough.setVisible(false);running=false;XR_CHECK(xrEndSession(session));}
+                else if(state==XR_SESSION_STATE_STOPPING){setInputFocus(false);passthroughActive=passthrough.setVisible(false);running=false;XR_CHECK(xrEndSession(session));}
                 else if(state==XR_SESSION_STATE_EXITING||state==XR_SESSION_STATE_LOSS_PENDING){running=false;quit=true;}
                 // FOCUSED is restored only with valid views AND a valid head pose below.
                 // Android window focus remains an independent condition in the bridge.
@@ -797,11 +993,16 @@ public:
         return floats / 7;
     }
 
-    void uploadUiBitmap(jobject bitmap, GLuint texture, bool& allocated) {
+    void uploadUiBitmap(jobject bitmap, GLuint texture, AtlasSize& size, jint y = 0) {
         AndroidBitmapInfo info{};
         if (AndroidBitmap_getInfo(env, bitmap, &info) != ANDROID_BITMAP_RESULT_SUCCESS ||
             info.format != ANDROID_BITMAP_FORMAT_RGBA_8888)
             throw std::runtime_error("UI bitmap must be ARGB_8888");
+        // Keep the original UVs and mip chain. Only the supplied rows are replaced.
+        if (y < 0 || (y && !size.width) || (size.width &&
+            (info.width > size.width || info.height > size.height ||
+             static_cast<uint32_t>(y) > size.height - info.height)))
+            throw std::runtime_error("UI update outside allocated atlas");
         void* pixels = nullptr;
         if (AndroidBitmap_lockPixels(env, bitmap, &pixels) != ANDROID_BITMAP_RESULT_SUCCESS)
             throw std::runtime_error("UI bitmap lock failed");
@@ -809,11 +1010,13 @@ public:
         glBindTexture(GL_TEXTURE_2D, texture);
         glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
         glPixelStorei(GL_UNPACK_ROW_LENGTH, info.stride / 4);
-        if (!allocated) glTexStorage2D(GL_TEXTURE_2D, 4, GL_RGBA8, info.width, info.height);
-        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, info.width, info.height, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+        if (!size.width) {
+            glTexStorage2D(GL_TEXTURE_2D, 4, GL_RGBA8, info.width, info.height);
+            size = {info.width, info.height};
+        }
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, y, info.width, info.height, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
         glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
         AndroidBitmap_unlockPixels(env, bitmap);
-        allocated = true;
         glGenerateMipmap(GL_TEXTURE_2D);
         if (!recycleBitmap) {
             const jclass bitmapClass = env->GetObjectClass(bitmap);
@@ -839,12 +1042,34 @@ public:
                 const float transform[] = {p.x, p.y, p.z, q.x, q.y, q.z, q.w};
                 env->CallVoidMethod(bridge, spaceChangedMethod, change.poseValid ? array(transform, 7) : nullptr);
                 javaCheck("play area origin change");
+#ifdef LI4WEI_ROOM_SCAN
+                sensing.reset();
+#endif
                 nextBoundaryCheck = 0;
             }
             XrSpaceLocation head{XR_TYPE_SPACE_LOCATION};XR_CHECK(xrLocateSpace(headSpace,space,time,&head));
             jfloatArray javaHead=nullptr;
             const auto valid=XR_SPACE_LOCATION_POSITION_VALID_BIT|XR_SPACE_LOCATION_ORIENTATION_VALID_BIT;
             setInputFocus(state==XR_SESSION_STATE_FOCUSED&&(head.locationFlags&valid)==valid);
+#ifdef LI4WEI_ROOM_SCAN
+            if (xrInputFocused) {
+                const jint request=env->CallIntMethod(bridge,roomRequestMethod,sensing.support());
+                javaCheck("room request");
+                sensing.update(request,space,time,[&](int epoch,int source,const auto& xyz,const auto& indices,const auto& labels) {
+                    auto ints=[&](const auto& values) {
+                        auto result=env->NewIntArray(values.size());
+                        if(result && !values.empty()) env->SetIntArrayRegion(result,0,values.size(),values.data());
+                        javaCheck("room indices");
+                        return result;
+                    };
+                    const auto vertices=xyz.empty()?nullptr:array(xyz.data(),xyz.size());
+                    const auto ids=indices.empty()?nullptr:ints(indices);
+                    const auto kinds=labels.empty()?nullptr:ints(labels);
+                    env->CallVoidMethod(bridge,roomDataMethod,epoch,source,vertices,ids,kinds);
+                    javaCheck("room geometry");
+                });
+            }
+#endif
             if (xrInputFocused && time >= nextBoundaryCheck) {
                 refreshStageBounds();
                 if (systemBoundary.refresh(session, space, nextBoundaryCheck == 0)) {
@@ -859,23 +1084,47 @@ public:
                 const float packed[]={p.x,p.y,p.z,q.x,q.y,q.z,q.w,stageBounds.width,stageBounds.height,
                     trackingSpaceType != XR_REFERENCE_SPACE_TYPE_LOCAL ? 1.f : 0.f, passthroughActive ? 1.f : 0.f};
                 javaHead=frameInput(Head, packed, 11);
+#ifndef LI4WEI_CAPTURE
                 if(frames%90==0 || std::abs(p.x-lastLoggedHead.x)+std::abs(p.y-lastLoggedHead.y)+std::abs(p.z-lastLoggedHead.z)>.25f){
                     INFO("Pose frame=%llu valid=1 xyz=(%.3f,%.3f,%.3f) q=(%.3f,%.3f,%.3f,%.3f)",static_cast<unsigned long long>(frames),p.x,p.y,p.z,q.x,q.y,q.z,q.w);lastLoggedHead=p;
                 }
+#endif
             }else if(frames%90==0)INFO("Pose valid=0 flags=%llu",static_cast<unsigned long long>(head.locationFlags));
-            const auto sample = input.sample(space,time,xrInputFocused);
+            auto sample = input.sample(space,time,xrInputFocused);
+#ifdef SIXTH_FACE_XR
+            if (xrInputFocused) sample.controls[5] = float(int(sample.controls[5]) | keyboardMask);
+            keyboardMask = 0;
+#endif
             jfloatArray leftHand = sample.handValid[0] ? frameInput(LeftHand, sample.joints[0].data(), sample.joints[0].size()) : nullptr;
             jfloatArray rightHand = sample.handValid[1] ? frameInput(RightHand, sample.joints[1].data(), sample.joints[1].size()) : nullptr;
-            const float dt=previousTime?std::clamp(static_cast<float>((time-previousTime)*1e-9),0.f,.05f):1.f/72.f;
+#ifdef LI4WEI_CAPTURE
+            // Preserve exact frame timing for velocity measurements, including dropped frames.
+            const jlong frameTime = static_cast<jlong>(time);
+#else
+            const float frameTime=previousTime?std::clamp(static_cast<float>((time-previousTime)*1e-9),0.f,.05f):1.f/72.f;
+#endif
             previousTime=time;
             const auto controls = frameInput(Controls, sample.controls.data(), sample.controls.size());
             javaCheck("frame inputs");
-            jobject frame=env->CallObjectMethod(bridge,frameMethod,dt,javaHead,leftHand,rightHand,controls);javaCheck("frame");
+            jobject frame=env->CallObjectMethod(bridge,frameMethod,frameTime,javaHead,leftHand,rightHand,controls);javaCheck("frame");
             if(!frame)throw std::runtime_error("VrGameBridge.frame returned null");
+#if defined(SIXTH_FACE_XR)
+            auto review = static_cast<jfloatArray>(env->GetObjectField(bridge, reviewState));
+            if (!review || env->GetArrayLength(review) != static_cast<jsize>(reviewValues.size()))
+                throw std::runtime_error("Invalid spatial review controls");
+            env->GetFloatArrayRegion(review, 0, reviewValues.size(), reviewValues.data());
+#elif defined(LI4WEI_MATERIAL_REVIEW)
+            auto finish = static_cast<jfloatArray>(env->CallObjectMethod(bridge, reviewSurface));
+            javaCheck("reviewSurface");
+            if (!finish || env->GetArrayLength(finish) != static_cast<jsize>(finishOrigin.size()))
+                throw std::runtime_error("Invalid material review origin");
+            env->GetFloatArrayRegion(finish, 0, finishOrigin.size(), finishOrigin.data());
+#endif
             if(!verticesField){
                 jclass klass=env->GetObjectClass(frame);
                 verticesField=env->GetFieldID(klass,"worldVertices","[F");bitmapField=env->GetFieldID(klass,"uiBitmap","Landroid/graphics/Bitmap;");quadsField=env->GetFieldID(klass,"uiQuads","[F");effectsField=env->GetFieldID(klass,"effectsVertices","[F");
                 hudBitmapField = env->GetFieldID(klass, "hudBitmap", "Landroid/graphics/Bitmap;");
+                bitmapYField = env->GetFieldID(klass, "uiBitmapY", "I");
                 referenceVerticesField = env->GetFieldID(klass, "referenceVertices", "[F");
                 sandboxVerticesField = env->GetFieldID(klass, "sandboxVertices", "[F");
                 referencePlaneFirstField = env->GetFieldID(klass, "referencePlaneFirstVertex", "I");
@@ -889,7 +1138,24 @@ public:
                 pullGlowField = env->GetFieldID(klass, "pullGlow", "Z");
                 physicalWarningField = env->GetFieldID(klass, "physicalWarning", "F");
                 calibrationPreviewField = env->GetFieldID(klass, "calibrationPreview", "Z");
+                cinemaOpacityField = env->GetFieldID(klass, "cinemaOpacity", "F");
+                cinemaModelField = env->GetFieldID(klass, "cinemaModel", "[F");
+                cinemaUvField = env->GetFieldID(klass, "cinemaUv", "[F");
+                sceneFadeField = env->GetFieldID(klass, "sceneFade", "F");
                 lightEnvironmentField=env->GetFieldID(klass,"lightEnvironment","Z");javaCheck("frame fields");
+            }
+            cinema.opacity = std::min(env->GetFloatField(frame, cinemaOpacityField), 1.f);
+            sceneFade = cinema.active() ? 0.f : std::clamp(env->GetFloatField(frame, sceneFadeField), 0.f, 1.f);
+            cinema.ready = false;
+            if (cinema.active() && cinema.texture) {
+                const auto readMatrix = [&](jfieldID field, Matrix& matrix) {
+                    const auto data = static_cast<jfloatArray>(env->GetObjectField(frame, field));
+                    const auto size = static_cast<jsize>(matrix.size());
+                    if (!data || env->GetArrayLength(data) != size) return false;
+                    env->GetFloatArrayRegion(data, 0, size, matrix.data());
+                    return true;
+                };
+                cinema.ready = readMatrix(cinemaModelField, cinema.model) && readMatrix(cinemaUvField, cinema.uv);
             }
             auto boundary = static_cast<jfloatArray>(env->GetObjectField(frame, boundaryField));
             if (boundary) {
@@ -904,7 +1170,7 @@ public:
                 }
             }
             hands.clear();
-            if ((sample.handValid[0] || sample.handValid[1]) && env->GetBooleanField(frame, showHandsField)) {
+            if (!cinema.active() && (sample.handValid[0] || sample.handValid[1]) && env->GetBooleanField(frame, showHandsField)) {
                 for (size_t hand = 0; hand < sample.joints.size(); ++hand) {
                     if (sample.handValid[hand]) hands.addHand(sample.joints[hand].data());
                 }
@@ -956,12 +1222,14 @@ public:
                 env->GetFloatArrayRegion(offset, 0, size, worldGeometryOffset.data());
             }
             lightEnvironment=env->GetBooleanField(frame,lightEnvironmentField);
-            pullGlow = env->GetBooleanField(frame, pullGlowField);
+            pullGlow = !cinema.active() && env->GetBooleanField(frame, pullGlowField);
             physicalWarning = env->GetFloatField(frame, physicalWarningField);
-            calibrationPreview = env->GetBooleanField(frame, calibrationPreviewField);
+            calibrationPreview = !cinema.active() && env->GetBooleanField(frame, calibrationPreviewField);
             // Keep tracking noise at the edge of the warning band from toggling the camera.
             const float cameraThreshold = passthroughActive ? .002f : .02f;
-            const bool showRoom = (calibrationPreview || physicalWarning > cameraThreshold) && state == XR_SESSION_STATE_FOCUSED;
+            const bool fadeOverRoom = cinema.active() && cinema.opacity < 1.f;
+            const bool showRoom = (calibrationPreview || fadeOverRoom || physicalWarning > cameraThreshold) &&
+                                  state == XR_SESSION_STATE_FOCUSED;
             passthroughActive = passthrough.setVisible(showRoom);
             auto exhibit=static_cast<jfloatArray>(env->GetObjectField(frame,exhibitProjectionField));
             drawingExhibit=exhibit!=nullptr;
@@ -982,11 +1250,13 @@ public:
                 }
             }
             if (const auto bitmap = env->GetObjectField(frame, bitmapField)) {
-                uploadUiBitmap(bitmap, uiTexture, textureReady);
+                const jint y = env->GetIntField(frame, bitmapYField);
+                uploadUiBitmap(bitmap, uiTexture, uiSize, y);
+                if (y) ++atlasPatches;
                 ++textureUploads;
             }
             if (const auto bitmap = env->GetObjectField(frame, hudBitmapField)) {
-                uploadUiBitmap(bitmap, hudTexture, hudReady);
+                uploadUiBitmap(bitmap, hudTexture, hudSize);
                 ++hudUploads;
             }
             auto javaQuads=static_cast<jfloatArray>(env->GetObjectField(frame,quadsField));
@@ -1034,11 +1304,7 @@ public:
             glDrawArrays(GL_TRIANGLES, 0, 3);
         }
     }
-    void drawEye(size_t eye,uint32_t imageIndex){
-        auto& target=swapchains[eye];
-        const GLuint output = target.framebuffers[imageIndex];
-        glBindFramebuffer(GL_FRAMEBUFFER, msaaFramebuffer ? msaaFramebuffer : output);
-        glViewport(0,0,target.width,target.height);glDisable(GL_SCISSOR_TEST);glDisable(GL_CULL_FACE);
+    void drawScene(const Matrix& viewProjection) {
         // OpenXR interprets RGBA8 as linear light. An sRGB target applies its own transfer
         // encoding; in either case authored sRGB inputs must be decoded before shading.
         // The open stage is neutral slate so white walls and teaching wires keep their silhouettes.
@@ -1050,7 +1316,6 @@ public:
         // Normal scene surfaces composite over opaque scenery. Only the band can expose the room.
         glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, showingRoom ? GL_TRUE : GL_FALSE);
         glEnable(GL_DEPTH_TEST);glDepthFunc(GL_LEQUAL);glDisable(GL_BLEND);
-        Matrix viewProjection=multiply(projection(views[eye].fov),inversePose(views[eye].pose));
         Matrix worldMvp=multiply(viewProjection,worldModel);
         glUseProgram(worldProgram);glUniformMatrix4fv(worldMvpUniform,1,GL_FALSE,worldMvp.data());
         if (!showingRoom) {
@@ -1061,14 +1326,32 @@ public:
                         geometryMvp[12 + row] += worldMvp[axis * 4 + row] * worldGeometryOffset[axis];
                 }
             }
+#ifdef LI4WEI_MATERIAL_REVIEW
+            material.begin(finishEye, worldModel, worldMvp, finishOrigin);
+#endif
             if (referencePlaneFirst) {
                 glBindVertexArray(referenceVao);
+#ifdef LI4WEI_MATERIAL_REVIEW
+                material.draw(referencePlaneFirst);
+#else
                 glDrawArrays(GL_TRIANGLES, 0, referencePlaneFirst);
+#endif
             }
+#ifdef LI4WEI_MATERIAL_REVIEW
+            if (translatedWorldGeometry) material.cached(geometryMvp, worldGeometryOffset);
+#else
             if (translatedWorldGeometry)
                 glUniformMatrix4fv(worldMvpUniform, 1, GL_FALSE, geometryMvp.data());
+#endif
             glBindVertexArray(worldVao);
+#ifdef LI4WEI_MATERIAL_REVIEW
+            material.draw(worldAnnotationFirst);
+            glActiveTexture(GL_TEXTURE0);
+            glUseProgram(worldProgram);
+            glUniformMatrix4fv(worldMvpUniform, 1, GL_FALSE, geometryMvp.data());
+#else
             glDrawArrays(GL_TRIANGLES, 0, worldAnnotationFirst);
+#endif
             if (referenceCount > referencePlaneFirst) {
                 if (translatedWorldGeometry)
                     glUniformMatrix4fv(worldMvpUniform, 1, GL_FALSE, worldMvp.data());
@@ -1108,17 +1391,20 @@ public:
             glBindVertexArray(sandboxVao);
             glDrawArrays(GL_TRIANGLES, 0, sandboxCount);
         }
-        if (boundaryCount) {
-            // This boundary is anchored in the room, independent of the level's moving origin.
-            glUseProgram(worldProgram);
-            glUniformMatrix4fv(worldMvpUniform, 1, GL_FALSE, viewProjection.data());
-            glDisable(GL_DEPTH_TEST);
-            glDepthMask(GL_FALSE);
-            glEnable(GL_BLEND);
-            glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
-            glBindVertexArray(boundaryVao);
-            glDrawArrays(GL_TRIANGLES, 0, boundaryCount);
-        }
+    }
+    void drawBoundary(const Matrix& viewProjection) {
+        if (!boundaryCount) return;
+        // This boundary is anchored in the room, independent of the level's moving origin.
+        glUseProgram(worldProgram);
+        glUniformMatrix4fv(worldMvpUniform, 1, GL_FALSE, viewProjection.data());
+        glDisable(GL_DEPTH_TEST);
+        glDepthMask(GL_FALSE);
+        glEnable(GL_BLEND);
+        glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+        glBindVertexArray(boundaryVao);
+        glDrawArrays(GL_TRIANGLES, 0, boundaryCount);
+    }
+    void drawHandsAndUi(const Matrix& viewProjection) {
         if (hands.indexCount()) {
             // Preserve visible hands over the virtual world or passthrough. UI depth then
             // compares with the tracked hands, independently of the virtual architecture.
@@ -1132,7 +1418,7 @@ public:
             glBindVertexArray(handsVao);
             glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(hands.indexCount()), GL_UNSIGNED_SHORT, nullptr);
         }
-        if(textureReady&&!quads.empty()){
+        if(uiSize.width&&!quads.empty()){
             glUseProgram(uiProgram);
             glUniformMatrix4fv(uiViewProjection, 1, GL_FALSE, viewProjection.data());
             glActiveTexture(GL_TEXTURE1);
@@ -1143,7 +1429,56 @@ public:
             if (!hands.indexCount()) glDisable(GL_DEPTH_TEST);
             glDrawArraysInstanced(GL_TRIANGLES, 0, 6, static_cast<GLsizei>(quads.size() / uiQuadStride));
         }
+    }
+    void drawEye(size_t eye,uint32_t imageIndex){
+        auto& target=swapchains[eye];
+        const GLuint output = target.framebuffers[imageIndex];
+        glBindFramebuffer(GL_FRAMEBUFFER, msaaFramebuffer ? msaaFramebuffer : output);
+        glViewport(0,0,target.width,target.height);glDisable(GL_SCISSOR_TEST);glDisable(GL_CULL_FACE);
+        const Matrix viewProjection = multiply(projection(views[eye].fov), inversePose(views[eye].pose));
+#if defined(SIXTH_FACE_XR)
+        // Both eyes see the same SurfaceTexture update, time and shadow map.
+        const auto& p = views[eye].pose.position;
+        six::Frame v{};
+        v.vp = multiply(viewProjection, cinema.model);
+        v.eye = six::point(six::inverseRigid(cinema.model), {p.x, p.y, p.z});
+        v.movie = cinema.texture;
+        v.videoUV = cinema.uv;
+        v.sec = reviewValues[0];
+        v.orbit = reviewValues[1];
+        v.elevation = reviewValues[2];
+        v.level = int(reviewValues[3]);
+        v.simple = reviewValues[4] > .5f;
+        v.paused = reviewValues[5] > .5f;
+        v.controls = reviewValues[6] > .5f;
+        v.hand = reviewValues[7] > .5f;
+        v.notice = int(reviewValues[8]);
+        if (cinema.ready) director.draw(v);
+        else cinema.draw(viewProjection);
+#else
+#ifdef LI4WEI_MATERIAL_REVIEW
+        const auto& p = views[eye].pose.position;
+        finishEye = {p.x, p.y, p.z};
+#endif
+        if (cinema.active()) cinema.draw(viewProjection);
+        else drawScene(viewProjection);
+#endif
+        // Keep the normal boundary/UI order except while fading, when warnings must stay visible.
+        const bool fading = sceneFade > 0.f;
+        if (!fading) drawBoundary(viewProjection);
+        if (!cinema.active()) drawHandsAndUi(viewProjection);
         glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+        if (fading) {
+            glBindVertexArray(0);
+            glDisable(GL_DEPTH_TEST);
+            glEnable(GL_BLEND);
+            glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+            glUseProgram(feedbackProgram);
+            glUniform1f(feedbackFade, sceneFade);
+            glDrawArrays(GL_TRIANGLES, 0, 3);
+            glUniform1f(feedbackFade, 0.f);
+            drawBoundary(viewProjection);
+        }
         drawFeedback(views[eye].fov);
         glDepthMask(GL_TRUE);glBindVertexArray(0);
         const GLenum depth = GL_DEPTH_ATTACHMENT;
@@ -1233,18 +1568,36 @@ public:
             frameStats.reset();
         if (++frames == 1 || frames % frameStatsInterval == 0) {
             INFO("Frame submitted=%llu rendered=%d state=%d worldVertices=%d effectsVertices=%d "
-                 "quads=%zu atlasUploads=%llu GLerror=0x%x handVertices=%zu worldUploads=%llu referenceUploads=%llu hudUploads=%llu",
+                 "quads=%zu atlasUploads=%llu GLerror=0x%x handVertices=%zu worldUploads=%llu referenceUploads=%llu hudUploads=%llu atlasPatches=%llu",
                  static_cast<unsigned long long>(frames), rendered, state, worldCount + referenceCount,
                  effectsCount, quads.size() / uiQuadStride, static_cast<unsigned long long>(textureUploads),
                  glGetError(), hands.vertexCount(), static_cast<unsigned long long>(worldUploads),
-                 static_cast<unsigned long long>(referenceUploads), static_cast<unsigned long long>(hudUploads));
+                 static_cast<unsigned long long>(referenceUploads), static_cast<unsigned long long>(hudUploads),
+                 static_cast<unsigned long long>(atlasPatches));
         }
     }
     void close(){
         if(session&&running){xrRequestExitSession(session);running=false;}
+#ifdef LI4WEI_ROOM_SCAN
+        sensing.reset();
+#endif
         passthrough.close();
         input.close();
         if(display!=EGL_NO_DISPLAY&&context!=EGL_NO_CONTEXT){
+            if (cinema.texture) {
+                // Release the decoder's SurfaceTexture while its EGL context and texture still exist.
+                env->CallVoidMethod(bridge, cinemaTextureMethod, static_cast<jint>(0));
+                if (env->ExceptionCheck()) {
+                    env->ExceptionDescribe();
+                    env->ExceptionClear();
+                }
+                cinema.close();
+            }
+#if defined(SIXTH_FACE_XR)
+            director.close();
+#elif defined(LI4WEI_MATERIAL_REVIEW)
+            material.close();
+#endif
             deleteEyeFramebuffers();
             if(boundaryVbo)glDeleteBuffers(1, &boundaryVbo);
             if(boundaryVao)glDeleteVertexArrays(1, &boundaryVao);
@@ -1281,6 +1634,10 @@ public:
 void android_main(android_app* app){
     app_dummy();
     Game game(app);
+#ifdef SIXTH_FACE_XR
+    app->userData = &game;
+    app->onInputEvent = Game::keyEvent;
+#endif
     try{
         // NativeActivity creates a normal Android lifecycle host; OpenXR owns the immersive views.
         while(!app->window&&!app->destroyRequested){

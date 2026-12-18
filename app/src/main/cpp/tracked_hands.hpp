@@ -34,6 +34,7 @@ public:
         vertexCount_ = 0;
         indexCount_ = 0;
         indexLayout_ = 0;
+        pieceCount_ = 0;
     }
 
     // OpenXR positions in XR_HAND_JOINT_*_EXT order with NaN for untracked positions.
@@ -66,9 +67,9 @@ public:
             ring(palm, *across, up, width * .58f, .017f * scale, .55f),
             ring(end, *across, up, width * .56f, .010f * scale, .54f),
         };
-        connect(rings, rings.size());
-        cap(rings.front(), cuff, *forward * -1.f, .49f, true);
-        cap(rings.back(), end, *forward, .54f, false);
+        const auto front = vertex(cuff, *forward * -1.f, .49f);
+        const auto back = vertex(end, *forward, .54f);
+        connect(rings, rings.size(), front, back);
 
         finger(joints, XR_HAND_JOINT_THUMB_METACARPAL_EXT, .011f * scale, up);
         finger(joints, XR_HAND_JOINT_INDEX_PROXIMAL_EXT, .009f * scale, up);
@@ -87,6 +88,7 @@ private:
     static constexpr std::size_t sides = 12;
     static constexpr std::size_t maxRings = 6;
     static constexpr std::size_t maxPieces = 2 * 6;
+    static_assert(maxRings < 8 && maxPieces * 3 <= 64);
     static constexpr std::array<std::array<float, 2>, sides> circle{{
         {1.f, 0.f}, {.8660254f, .5f}, {.5f, .8660254f}, {0.f, 1.f},
         {-.5f, .8660254f}, {-.8660254f, .5f}, {-1.f, 0.f}, {-.8660254f, -.5f},
@@ -95,6 +97,8 @@ private:
     static constexpr Vec3 light{.36f, .82f, .44f};
     std::array<Vertex, maxPieces * (maxRings * sides + 2)> vertices_;
     std::array<Index, maxPieces * sides * maxRings * 6> indices_;
+    std::array<std::uint8_t, maxPieces> cachedRings_{};
+    std::size_t pieceCount_ = 0;
     std::size_t vertexCount_ = 0;
     std::size_t indexCount_ = 0;
     std::uint64_t indexLayout_ = 0;
@@ -164,11 +168,11 @@ private:
         const float tipInset = std::min(radius * .73f, lastLength * .48f);
         profile(tip - tipAxis * tipInset, tipAxis, .59f, .56f);
         profile(tip - tipAxis * (tipInset * .40f), tipAxis, .41f, .56f);
-        connect(rings, ringCount);
         const auto rootAxis = direction(root - points[1]).value_or(tipAxis * -1.f);
-        cap(rings.front(), root, rootAxis, .55f, true);
+        const auto front = vertex(root, rootAxis, .55f);
         // Poke and pinch use this same tracked point at the visible end of the mesh.
-        cap(rings[ringCount - 1], tip, tipAxis, .56f, false);
+        const auto back = vertex(tip, tipAxis, .56f);
+        connect(rings, ringCount, front, back);
     }
 
     Index vertex(Vec3 position, Vec3 normal, float baseShade) {
@@ -194,9 +198,18 @@ private:
         indices_[indexCount_++] = c;
     }
 
-    void connect(const std::array<Index, maxRings>& rings, std::size_t count) {
-        // Each contiguous tube contributes its ring count. The sequence fixes the index data.
+    void connect(const std::array<Index, maxRings>& rings, std::size_t count, Index front, Index back) {
         indexLayout_ = (indexLayout_ << 3) | count;
+        // Reuse the matching prefix of the previous index buffer. Each tube has
+        // (count - 1) quad strips plus two triangle fans, one at each end.
+        const auto piece = pieceCount_++;
+        if (cachedRings_[piece] == count) {
+            indexCount_ += count * sides * 6;
+            return;
+        }
+        // Losing a joint can shift every later vertex and index offset.
+        cachedRings_[piece] = static_cast<std::uint8_t>(count);
+        std::fill(cachedRings_.begin() + pieceCount_, cachedRings_.end(), 0);
         for (std::size_t i = 1; i < count; ++i) {
             for (std::size_t side = 0; side < sides; ++side) {
                 const auto next = (side + 1) % sides;
@@ -204,10 +217,11 @@ private:
                 triangle(rings[i - 1] + side, rings[i] + next, rings[i] + side);
             }
         }
+        cap(rings.front(), front, true);
+        cap(rings[count - 1], back, false);
     }
 
-    void cap(Index start, Vec3 center, Vec3 normal, float shade, bool reverse) {
-        const auto middle = vertex(center, normal, shade);
+    void cap(Index start, Index middle, bool reverse) {
         for (std::size_t side = 0; side < sides; ++side) {
             const auto next = (side + 1) % sides;
             triangle(middle, start + (reverse ? next : side), start + (reverse ? side : next));

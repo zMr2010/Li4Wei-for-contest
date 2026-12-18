@@ -5,7 +5,6 @@ import com.fourthward.game.core.LessonSnapshot
 import com.fourthward.game.core.BoxSection
 import com.fourthward.game.core.GeometryExhibits
 import com.fourthward.game.core.GeometryTopic
-import com.fourthward.game.core.MotionStudies
 import com.fourthward.game.core.SliceFrame
 import com.fourthward.game.core.SliceGeometry
 import com.fourthward.game.core.Vec3
@@ -37,10 +36,8 @@ object LessonSceneBuilder {
     internal const val GEOMETRY_DISPLAY_YAW = -PI / 4.0
     private val displayCenter = Vec3(0.075, -0.10, 0.20)
     internal const val GEOMETRY_SCALE = 0.18
-    internal const val MOTION_SCALE = 0.13
 
     fun build(snapshot: LessonSnapshot, anchorPose: VrPose, sandboxGoalColorArgb: Int? = null): FloatArray {
-        if (snapshot.motionTopic != null) return buildMotion(snapshot, anchorPose)
         if (snapshot.geometryTopic != null) return buildGeometry(snapshot, anchorPose)
         val mesh = LessonMesh { point ->
             val p = point - displayCenter
@@ -187,78 +184,6 @@ object LessonSceneBuilder {
         val leftAnchor = anchor.copy(position = atAnchor(anchor, GeometryLessonLayout.LEFT_CENTER))
         val rightAnchor = anchor.copy(position = atAnchor(anchor, GeometryLessonLayout.RIGHT_CENTER))
         return table + analogyVertices(snapshot, leftAnchor) + geometryExhibitVertices(snapshot, rightAnchor)
-    }
-
-    private fun buildMotion(snapshot: LessonSnapshot, anchor: VrPose): FloatArray {
-        val table = geometryTable(anchor, GeometryLessonLayout.LEFT_CENTER) +
-            geometryTable(anchor, GeometryLessonLayout.RIGHT_CENTER)
-        val leftAnchor = anchor.copy(position = atAnchor(anchor, GeometryLessonLayout.LEFT_CENTER))
-        val rightAnchor = anchor.copy(position = atAnchor(anchor, GeometryLessonLayout.RIGHT_CENTER))
-        return table + motionAnalogyVertices(snapshot, leftAnchor) + motionExhibitVertices(snapshot, rightAnchor)
-    }
-
-    /** The plane and actor stay still while a real 3D source crosses it. Both displays
-     * consume the same motion time; no scale is fitted to the current section. */
-    internal fun motionAnalogyVertices(snapshot: LessonSnapshot, anchor: VrPose): FloatArray {
-        val topic = snapshot.motionTopic ?: return FloatArray(0)
-        val mesh = LessonMesh { point -> atAnchor(anchor,
-            displayPoint(point - Vec3(0.0, 1.3, 0.0), ANALOGY_DISPLAY_YAW) * MOTION_SCALE) }
-        val angle = snapshot.angleRadians
-        val right = GeometryLessonAnalogy.right(angle)
-        val normal = GeometryLessonAnalogy.normal(angle)
-        val up = Vec3(0.0, 1.0, 0.0)
-        fun point(s: Double, height: Double) = right * s + up * height
-        mesh.loop(listOf(point(-1.25, .1), point(1.25, .1), point(1.25, 2.5), point(-1.25, 2.5)), .012, PLANE_FRAME)
-        for (i in 1..5) {
-            val height = .1 + i * .4
-            mesh.line(point(-1.25, height), point(1.25, height), .003, PLANE_GRID)
-        }
-        for (i in -2..2) mesh.line(point(i * .4, .1), point(i * .4, 2.5), .003, PLANE_GRID)
-        MotionLessonAnalogy.sphere(topic, snapshot.motionTimeSeconds)?.let { sphere ->
-            mesh.wireSphere(sphere.center, sphere.radius, ANALOGY_VOLUME)
-            GeometryLessonAnalogy.circle(sphere, angle)?.let { circle ->
-                mesh.disc(circle.center, right, up, circle.radius, SECTION)
-                mesh.ring(circle.center, right, up, circle.radius, .018, SIGNAL)
-            }
-        }
-        for (box in MotionStudies.world(topic, snapshot.motionTimeSeconds).boxes) {
-            MotionLessonAnalogy.edges(box).forEach { (a, b) -> mesh.line(a, b, .012, ANALOGY_VOLUME) }
-            val polygon = MotionLessonAnalogy.polygon(box, angle)
-            if (polygon.isNotEmpty()) {
-                val longBox = box.id == "motion-long-box"
-                mesh.face(polygon, if (longBox) EXHIBIT_TEAL else SECTION)
-                mesh.loop(polygon, .018, if (longBox) EXHIBIT_TEAL_EDGE else SIGNAL)
-            }
-        }
-        val actor = point(-1.0, .38)
-        fun person(x: Double, y: Double) = actor + right * x + up * y
-        mesh.disc(person(0.0, .11), right, up, .04, CHARACTER)
-        mesh.face(listOf(person(-.04, .05), person(.04, .05), person(.03, -.05), person(-.03, -.05)), CHARACTER)
-        mesh.flatLine(person(-.03, .02), person(-.085, -.02), .02, normal, CHARACTER)
-        mesh.flatLine(person(.03, .02), person(.085, -.02), .02, normal, CHARACTER)
-        mesh.flatLine(person(-.02, -.045), person(-.05, -.13), .02, normal, CHARACTER)
-        mesh.flatLine(person(.02, -.045), person(.05, -.13), .02, normal, CHARACTER)
-        return mesh.result()
-    }
-
-    /** This side only draws the actual 4D intersection. A missing section draws nothing. */
-    internal fun motionExhibitVertices(snapshot: LessonSnapshot, anchor: VrPose): FloatArray {
-        val topic = snapshot.motionTopic ?: return FloatArray(0)
-        val mesh = LessonMesh { point -> atAnchor(anchor,
-            displayPoint(point - MotionStudies.displayCenter, GEOMETRY_DISPLAY_YAW) * MOTION_SCALE) }
-        val world = MotionStudies.world(topic, snapshot.motionTimeSeconds)
-        val frame = SliceFrame(snapshot.angleRadians)
-        for (box in world.boxes) {
-            val section = SliceGeometry.sliceBox(box, frame) ?: continue
-            val longBox = box.id == "motion-long-box"
-            mesh.section(section, if (longBox) EXHIBIT_TEAL else EXHIBIT_PAPER)
-            section.edges.forEach { (a, b) -> mesh.line(a, b, .012, if (longBox) EXHIBIT_TEAL_EDGE else SIGNAL) }
-        }
-        for (sphere in world.spheres) {
-            val section = SliceGeometry.sliceSphere(sphere, frame) ?: continue
-            mesh.sphere(section.center, section.radius)
-        }
-        return mesh.result()
     }
 
     private fun geometryTable(anchor: VrPose, offset: Vec3): FloatArray {

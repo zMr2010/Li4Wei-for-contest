@@ -14,6 +14,25 @@ class RoomContourTest {
         if (close) assertTrue(contour.add(points.first()))
     }
 
+    @Test fun manualInkHasTheOriginalCyanStrokeAndNoFilledReferenceOrOutlineUntilDrawing() {
+        val room = RoomContour()
+        assertTrue(room.mesh(Vec3.ZERO)!!.isEmpty())
+        room.begin(0.0)
+        assertTrue(room.mesh(Vec3.ZERO)!!.isEmpty())
+        room.add(square.first())
+        room.add(square[1])
+        val mesh = room.mesh(Vec3.ZERO, square[1])!!
+        // One straight segment and two 20-segment rings. Nothing inside the loop is filled.
+        assertEquals(41 * 6 * 7, mesh.size)
+        for (i in mesh.indices step 7) {
+            assertEquals(.60f, mesh[i+3], .001f)
+            assertEquals(.91f, mesh[i+4], .001f)
+            assertEquals(.96f, mesh[i+5], .001f)
+        }
+        room.cancel()
+        assertTrue(room.mesh(Vec3.ZERO)!!.isEmpty())
+    }
+
     @Test fun closedOutlineRequiresSpaceAroundHeadAndProjectsToTheFloor() {
         val contour = RoomContour()
         stroke(contour, square, close = false)
@@ -96,9 +115,9 @@ class RoomContourTest {
         val contour = RoomContour()
         stroke(contour, square, close = false)
         val start = square.first()
-        assertTrue(contour.add(start + floor(0.0, .10)))
+        assertTrue(contour.add(start + floor(0.0, FloorInk.SNAP + .006)))
         assertFalse(contour.draftClosed)
-        assertTrue(contour.add(start + floor(0.0, .08)))
+        assertTrue(contour.add(start + floor(0.0, FloorInk.SNAP - .006)))
         assertTrue(contour.draftClosed)
         assertTrue(contour.finish(Vec3.ZERO))
     }

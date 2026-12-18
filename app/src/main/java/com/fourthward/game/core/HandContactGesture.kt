@@ -7,7 +7,9 @@ internal data class HandContact(
     val pinching: Boolean,
     val pinchStarted: Boolean,
     val indexExtended: Boolean,
-)
+) {
+    val blocksPoke get() = pinching || gripping
+}
 
 /** Recognizes a closed hand and a thumb-index pinch from the same OpenXR joints. */
 internal class HandContactGesture {
@@ -64,8 +66,9 @@ internal class HandContactGesture {
         val nextGrip = fullPalm && straightness.all { it != null } && (if (pinchDistance <= releaseDistance) curls.all { it }
             else curls.first() && curls.count { it } >= 3)
         val nextPinch = !nextGrip && withinPinch
-        val indexReach = if (fullPalm) indexChord.dot(longitudinal) else indexLength
-        val indexExtended = indexReach >= scale * .25 && indexStraightness >= .74
+        // A straight index can point perpendicular to the palm's long axis at the base joint.
+        // Reject folded fingers by their actual reach and bend, independent of wrist orientation.
+        val indexExtended = indexLength >= (scale * .40).coerceIn(.025, .040) && indexStraightness >= .74
         val gripStarted = last != null && !gripping && nextGrip
         val pinchStarted = last != null && !gripping && !pinching && nextPinch
         val contact = HandContact(hand, nextGrip, gripStarted, nextPinch, pinchStarted, indexExtended)

@@ -10,7 +10,7 @@ class ObjectiveFlowTest {
     @Test fun crossedPortalsShowsBothPhysicalDoorwaysAndTheFlag() {
         val game = game("crossed-portals")
         val initial = ObjectiveFlow.forGame(game)
-        assertEquals(listOf("金色门廊", "青色门廊", "点亮旗帜"), initial.map { it.label })
+        assertEquals(listOf("金色门后标记", "青色门廊", "点亮旗帜"), initial.map { it.label })
         assertEquals(listOf(false, null, false), initial.map { it.completed })
         assertTrue(initial.none { it.parallelWithPrevious })
 
@@ -33,16 +33,10 @@ class ObjectiveFlowTest {
         assertEquals(game.level.expedition!!.checkpoints.map { it.colorArgb }, nodes.take(2).map { it.colorArgb })
     }
 
-    @Test fun motionChallengesDescribeTheActionBeforeReachingTheFlag() {
-        val expected = mapOf(
-            "motion-follow" to listOf("跟光到金色门", "跟光穿过青色门", "点亮旗帜"),
-            "motion-drift" to listOf("等开口通行", "点亮旗帜"),
-            "motion-gates" to listOf("穿过金色门", "穿过青色门", "点亮旗帜"),
-        )
-        for ((id, labels) in expected) {
-            val nodes = ObjectiveFlow.forGame(game(id))
-            assertEquals(labels, nodes.map { it.label })
-            assertEquals(false, nodes.last().completed)
-        }
+    @Test fun anOpenPassageStillRequiresWalkingToTheFlag() {
+        val game = game("stone-flank")
+        assertEquals(listOf("已移石 0 次", "走到金旗"), ObjectiveFlow.forGame(game).map { it.label })
+        assertEquals(false, ObjectiveFlow.forGame(game).last().completed)
+        assertFalse(game.locomotionLocked)
     }
 }

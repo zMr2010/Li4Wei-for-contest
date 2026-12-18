@@ -6,14 +6,33 @@ import android.media.MediaPlayer
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import org.json.JSONObject
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
 /** Offline, one-clip-at-a-time lesson speech. All player operations run on the main looper. */
 class LessonNarration(context: Context, private val onSpeaking: (Boolean) -> Unit) : AutoCloseable {
     enum class Status { IDLE, PREPARING, PLAYING, PAUSED, COMPLETED, UNAVAILABLE, CLOSED }
+    enum class Track(val folder: String) { LESSON("narration"), GUIDE("guidance"), FOLD("fold_voice"), STONE("stone_voice") }
 
     private val appContext = context.applicationContext
+    // Read once at startup, never from the XR frame loop. Captions remain usable if a
+    // developer build lacks the voice bank, and cannot accidentally play a different line.
+    private val stoneClips: Map<String, String> = try {
+        val manifest = appContext.assets.open("stone_voice/manifest.json").bufferedReader().use { it.readText() }
+        val clips = JSONObject(manifest).getJSONArray("clips")
+        buildMap {
+            for (index in 0 until clips.length()) {
+                val clip = clips.getJSONObject(index)
+                put(clip.getString("text"), clip.getString("id"))
+            }
+        }
+    } catch (e: Exception) {
+        Log.w(TAG, "Stone voice bank unavailable", e)
+        emptyMap()
+    }
+    internal fun stoneClip(caption: String): String? = stoneClips[caption]
+
     private val handler = Handler(Looper.getMainLooper())
     private val generation = AtomicLong(0L)
     private val closed = AtomicBoolean(false)
@@ -30,9 +49,10 @@ class LessonNarration(context: Context, private val onSpeaking: (Boolean) -> Uni
     // Main-looper-owned fields. A generation check rejects callbacks from superseded clips.
     private var player: MediaPlayer? = null
     private var prepared = false
+    private var onFirstStart: (() -> Unit)? = null
     private var audioAllowed = false
 
-    fun play(stepId: String, guidance: Boolean = false) {
+    fun play(stepId: String, track: Track = Track.LESSON, onStarted: (() -> Unit)? = null) {
         if (closed.get()) return
         val ticket = generation.incrementAndGet()
         onMain {
@@ -48,6 +68,7 @@ class LessonNarration(context: Context, private val onSpeaking: (Boolean) -> Uni
             try {
                 val next = MediaPlayer()
                 player = next
+                onFirstStart = onStarted
                 next.setAudioAttributes(attributes)
                 next.setOnPreparedListener { ready ->
                     if (!owns(ready, ticket)) return@setOnPreparedListener
@@ -67,7 +88,7 @@ class LessonNarration(context: Context, private val onSpeaking: (Boolean) -> Uni
                     }
                     true
                 }
-                val folder = if (guidance) "guidance" else "narration"
+                val folder = track.folder
                 appContext.assets.openFd("$folder/$stepId.m4a").use { asset ->
                     next.setDataSource(asset.fileDescriptor, asset.startOffset, asset.length)
                 }
@@ -138,6 +159,8 @@ class LessonNarration(context: Context, private val onSpeaking: (Boolean) -> Uni
         }
         try {
             if (!current.isPlaying) current.start()
+            onFirstStart?.invoke()
+            onFirstStart = null
             errorMessage = null
             publish(Status.PLAYING)
         } catch (error: IllegalStateException) {
@@ -162,6 +185,7 @@ class LessonNarration(context: Context, private val onSpeaking: (Boolean) -> Uni
         val previous = player
         player = null
         prepared = false
+        onFirstStart = null
         previous?.setOnPreparedListener(null)
         previous?.setOnCompletionListener(null)
         previous?.setOnErrorListener(null)

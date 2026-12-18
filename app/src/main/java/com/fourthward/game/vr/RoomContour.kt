@@ -24,6 +24,11 @@ internal class RoomContour {
     val draftClosed get() = closedStroke
     val draftNearStart get() = stroke.size >= 3 && (stroke.first() - stroke.last()).length() <= CLOSE_GAP
 
+    val canResume get() = drawing && !draftNearStart && stroke.isNotEmpty() &&
+        stroke.size < FloorInk.MAX_POINTS && !closedStroke && !hasRepairPreview
+
+    fun canResumeAt(point: Vec3) = canResume && resumesNear(point)
+
     fun resumesNear(point: Vec3): Boolean = stroke.lastOrNull()?.let {
         (it - point.copy(y = draftFloor)).lengthSquared() <= RESUME_DISTANCE * RESUME_DISTANCE
     } == true
@@ -48,10 +53,10 @@ internal class RoomContour {
     fun add(point: Vec3): Boolean {
         if (!drawing || closedStroke || !point.finite()) return false
         val sample = point.copy(y = draftFloor)
-        val closes = stroke.size >= 3 && (sample - stroke.first()).lengthSquared() <= .09 * .09 &&
+        val closes = stroke.size >= 3 && (sample - stroke.first()).lengthSquared() <= FloorInk.SNAP * FloorInk.SNAP &&
             stroke.any { (it - stroke.first()).lengthSquared() >= .40 * .40 }
-        if (!closes && stroke.lastOrNull()?.let { (sample - it).lengthSquared() < .045 * .045 } == true) return false
-        if (stroke.size >= 512) {
+        if (!closes && stroke.lastOrNull()?.let { (sample - it).lengthSquared() < FloorInk.STEP * FloorInk.STEP } == true) return false
+        if (stroke.size >= FloorInk.MAX_POINTS) {
             error = "轮廓过长，请重新画一个较小的区域。"
             return false
         }
@@ -70,7 +75,7 @@ internal class RoomContour {
         val gap = if (stroke.size >= 3) (stroke.first() - stroke.last()).length() else Double.POSITIVE_INFINITY
         val closed = if (stroke.size >= 4 && gap < .09) stroke.dropLast(1) else stroke.toList()
         error = when {
-            stroke.size >= 512 -> "轮廓过长，请重新画一个较小的区域。"
+            stroke.size >= FloorInk.MAX_POINTS -> "轮廓过长，请重新画一个较小的区域。"
             stroke.size < 3 -> "请沿空地轮廓画一圈。"
             gap > CLOSE_GAP -> "请将线画回起点，再结束绘制。"
             else -> {
@@ -232,7 +237,7 @@ internal class RoomContour {
         }
         val tip = cursor?.takeIf { band == DRAWING && it.finite() }?.copy(y = draftFloor)
         if (uploadedRevision == revision && uploadedBand == band && uploadedSystemOutline === nearerSystemOutline &&
-            (tip == uploadedCursor || (tip != null && uploadedCursor?.let { (it - tip).lengthSquared() < .015 * .015 } == true))
+            (tip == uploadedCursor || (tip != null && uploadedCursor?.let { (it - tip).lengthSquared() < .004 * .004 } == true))
         ) return null
         uploadedRevision = revision
         uploadedBand = band
@@ -275,7 +280,7 @@ internal class RoomContour {
             }
         }
         if (drawing && !reviewing) {
-            path.firstOrNull()?.let { mesh.ring(it, .09, DRAWING, .78f) }
+            path.firstOrNull()?.let { mesh.ring(it, FloorInk.SNAP, DRAWING, .78f) }
             tip?.let { mesh.ring(it, .038, DRAWING, .88f) }
         }
         return mesh.result()
@@ -313,7 +318,7 @@ internal class RoomContour {
 
     companion object {
         private const val CLOSE_GAP = .25
-        private const val RESUME_DISTANCE = .20
+        private const val RESUME_DISTANCE = FloorInk.RESUME
         private const val HIDDEN = 0
         private const val DRAWING = 1
         private const val FLOOR = 2

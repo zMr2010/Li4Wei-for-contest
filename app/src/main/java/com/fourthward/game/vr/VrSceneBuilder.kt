@@ -2,6 +2,7 @@ package com.fourthward.game.vr
 
 import com.fourthward.game.core.BoxSection
 import com.fourthward.game.core.FourthwardGame
+import com.fourthward.game.core.SectionPalette
 import com.fourthward.game.core.SliceFrame
 import com.fourthward.game.core.SphereSection
 import com.fourthward.game.core.UiThemeMode
@@ -48,24 +49,31 @@ object VrSceneBuilder {
                 game.level.expedition?.ordered != true || checkpoint.id == firstPending,
             )
         }
-        val meshes = worldScene(sections, spheres, frame, color, completed, markers, game.goalReady)
+        val meshes = worldScene(sections, spheres, frame, color, completed, markers, game.goalReady,
+            fold = game.foldRun != null || game.stoneRun != null)
+        // The signs inhabit the same affine section and depth buffer as the architecture.
+        // Only the annotation pass comes after the optional player reference plane.
+        if (game.foldRun != null) FoldScene.paint(game, sections, meshes.last())
+        game.stoneRun?.let { StoneScene.paint(it, sections, frame, meshes.last()) }
         val output = pack(meshes)
-        return WorldMesh(output, output.size / 7 - meshes.last().indices.size)
+        return WorldMesh(output, output.size / 7 - meshes.last().indexCount)
     }
 
     internal fun buildReferences(game: FourthwardGame, showReference: Boolean, theme: UiThemeMode): ReferenceMeshes {
         val floor = PaintedMesh()
         val plane = PaintedMesh()
         // The ground and player-aligned corners can move without changing the surrounding section.
-        addGroundReference(floor, game.frame, game.trackedHead, theme)
-        if (showReference) addPlayerZWReference(plane, game.trackedHead, -game.frame.origin.z)
-        return ReferenceMeshes(pack(listOf(floor, plane)), floor.indices.size)
+        val frame = game.frame
+        addGroundReference(floor, frame, game.trackedHead, theme)
+        if (showReference) addPlayerZWReference(plane, game.trackedHead, -frame.origin.z)
+        return ReferenceMeshes(pack(listOf(floor, plane)), floor.indexCount)
     }
 
-    private fun pack(meshes: List<PaintedMesh>): FloatArray {
-        val output = FloatArray(meshes.sumOf { it.indices.size } * 7)
+    internal fun pack(meshes: List<PaintedMesh>): FloatArray {
+        val output = FloatArray(meshes.sumOf { it.indexCount } * 7)
         var cursor = 0
-        for (mesh in meshes) for (index in mesh.indices) {
+        for (mesh in meshes) for (i in 0 until mesh.indexCount) {
+            val index = mesh.indexAt(i)
             val point = mesh.positions[index]
             val rgba = mesh.colors[index]
             output[cursor++] = point.x.toFloat()
@@ -80,7 +88,7 @@ object VrSceneBuilder {
     }
 }
 
-private data class Tint(val r: Float, val g: Float, val b: Float) {
+internal data class Tint(val r: Float, val g: Float, val b: Float) {
     fun color(brightness: Double = 1.0) = floatArrayOf((r * brightness).toFloat(), (g * brightness).toFloat(), (b * brightness).toFloat(), 1f)
     fun dimmed(factor: Float) = Tint(r * factor, g * factor, b * factor)
     fun mixed(other: Tint, amount: Float) = Tint(r + (other.r - r) * amount, g + (other.g - g) * amount, b + (other.b - b) * amount)
@@ -89,13 +97,13 @@ private data class Tint(val r: Float, val g: Float, val b: Float) {
 private data class BeaconStyle(val tint: Tint, val reached: Boolean, val available: Boolean)
 
 // Linear-light tints for face shading; encoded to sRGB in the exported native vertex stream.
-private val PAPER = Tint(0.830770f, 0.814847f, 0.760525f) // sRGB #EBE9E2
+internal val PAPER = Tint(0.830770f, 0.814847f, 0.760525f) // sRGB #EBE9E2
 private val COOL_PAPER = Tint(0.558340f, 0.693872f, 0.679542f) // sRGB #C5D9D7
 private val SPHERE = Tint(0.184475f, 0.571125f, 0.564712f) // sRGB #77C7C6
-private val SIGNAL = Tint(0.854993f, 0.603827f, 0.194618f) // sRGB #EECC7A
-private val GRAPHITE = Tint(0.025187f, 0.031896f, 0.033105f) // sRGB #2C3233
-private val METAL = Tint(0.194618f, 0.223228f, 0.215861f) // sRGB #7A8280
-private val INK = Tint(0.006995f, 0.009134f, 0.010330f) // sRGB #14181A
+internal val SIGNAL = Tint(0.854993f, 0.603827f, 0.194618f) // sRGB #EECC7A
+internal val GRAPHITE = Tint(0.025187f, 0.031896f, 0.033105f) // sRGB #2C3233
+internal val METAL = Tint(0.194618f, 0.223228f, 0.215861f) // sRGB #7A8280
+internal val INK = Tint(0.006995f, 0.009134f, 0.010330f) // sRGB #14181A
 private val RULE = Tint(0.152926f, 0.177888f, 0.174647f) // sRGB #6D7574
 private val LIGHT_FLOOR = argbTint(0x9da49d)
 private val LIGHT_GRID = argbTint(0x606b65)
@@ -103,7 +111,7 @@ private val DARK_FLOOR = argbTint(0x202624)
 private val DARK_GRID = argbTint(0x47534d)
 private val FACE_LIGHT = Vec3(-.35, .82, .45)
 
-private fun argbTint(argb: Long): Tint {
+internal fun argbTint(argb: Long): Tint {
     fun channel(shift: Int): Float {
         val srgb = ((argb shr shift) and 0xff).toDouble() / 255.0
         return (if (srgb <= 0.04045) srgb / 12.92 else Math.pow((srgb + 0.055) / 1.055, 2.4)).toFloat()
@@ -153,14 +161,25 @@ private object WorldSphere {
 }
 
 /** Stores encoded colors once for reuse as the indexed triangles are packed. */
-private class PaintedMesh {
+internal class PaintedMesh {
     val positions = mutableListOf<Vec3>()
-    val indices = mutableListOf<Int>()
+    // A detailed slice has thousands of triangles. Do not box and collect an Integer
+    // for each corner every time a hand changes the slice angle.
+    private var indices = IntArray(96)
+    var indexCount = 0
+        private set
+    fun indexAt(i: Int) = indices[i]
+    private fun index(i: Int) {
+        if (indexCount == indices.size) indices = indices.copyOf(indexCount * 2)
+        indices[indexCount++] = i
+    }
+    private val flatColors = HashMap<Tint, FloatArray>()
+    private fun flat(tint: Tint) = flatColors.getOrPut(tint) { SceneMaterials.toSrgb(tint.color()) }
     val colors = mutableListOf<FloatArray>()
 
     fun face(vertices: List<Vec3>, normal: Vec3, tint: Tint, shaded: Boolean = false) {
         val shade = if (shaded) .48 + .52 * max(0.0, normal.dot(FACE_LIGHT)) else 1.0
-        face(vertices, SceneMaterials.toSrgb(tint.color(shade)))
+        face(vertices, if (shaded) SceneMaterials.toSrgb(tint.color(shade)) else flat(tint))
     }
 
     private fun face(vertices: List<Vec3>, color: FloatArray) {
@@ -171,10 +190,31 @@ private class PaintedMesh {
             colors += color
         }
         for (index in 1 until vertices.lastIndex) {
-            indices += first
-            indices += first + index
-            indices += first + index + 1
+            index(first)
+            index(first + index)
+            index(first + index + 1)
         }
+    }
+
+    /** Baked light falloff with one fixed color per pair of corners. */
+    fun gradient(a: Vec3, b: Vec3, c: Vec3, d: Vec3, low: Tint, high: Tint) {
+        val first = positions.size
+        val bottom = flat(low)
+        val top = if (low === high) bottom else flat(high)
+        positions.add(a)
+        positions.add(b)
+        positions.add(c)
+        positions.add(d)
+        colors.add(bottom)
+        colors.add(bottom)
+        colors.add(top)
+        colors.add(top)
+        index(first)
+        index(first + 1)
+        index(first + 2)
+        index(first)
+        index(first + 2)
+        index(first + 3)
     }
 
     fun section(section: BoxSection, tint: Tint) {
@@ -190,7 +230,7 @@ private class PaintedMesh {
             positions += point
             colors += color
         }
-        for (index in section.mesh.indices) indices += first + index
+        for (index in section.mesh.indices) index(first + index)
     }
 
     fun box(center: Vec3, half: Vec3, tint: Tint) {
@@ -259,7 +299,7 @@ private class PaintedMesh {
         val first = positions.size
         for (normal in WorldSphere.normals) positions += center + normal * radius
         colors.addAll(WorldSphere.palette(tint).asList())
-        for (index in WorldSphere.indices) indices += first + index
+        for (index in WorldSphere.indices) index(first + index)
     }
 }
 
@@ -273,6 +313,7 @@ private fun worldScene(
     completed: Boolean,
     markers: Map<String, BeaconStyle>,
     goalReady: Boolean,
+    fold: Boolean,
 ): List<PaintedMesh> {
     val solids = PaintedMesh()
     val edges = PaintedMesh()
@@ -283,11 +324,15 @@ private fun worldScene(
     sections.forEach { section ->
         val cool = section.source.id in setOf("tesseract-secondary", "study-long")
         val customTint = section.source.colorArgb?.let { argbTint(it.toLong()) }
-        val tint = customTint ?: if (cool) COOL_PAPER else PAPER
-        solids.section(section, if (section.source.solid) tint.dimmed(.72f) else tint)
-        if (section.source.solid) {
-            addArchitecturalSurfaces(solids, section, tint, -frame.origin.z)
-        } else {
+        val tint = customTint ?: when {
+            section.source.solid -> argbTint(SectionPalette.WALL.toLong())
+            cool -> COOL_PAPER
+            else -> PAPER
+        }
+        solids.section(section, tint)
+        if (section.source.solid && !fold) {
+            addArchitecturalSurfaces(solids, section, -frame.origin.z)
+        } else if (!section.source.solid) {
             // Teaching volumes retain only their real section edges. The restrained rule
             // separates adjacent faces without turning every object into a yellow cage.
             section.edges.forEach { (start, end) ->
@@ -300,16 +345,26 @@ private fun worldScene(
         val isGoal = section.source.id == "goal"
         val marker = markers[section.source.id]
         val tint = marker?.tint?.dimmed(if (marker.reached || marker.available) 1f else .25f)
-            ?: if (isGoal) goalTint else if (section.source.id == "guide-light") SIGNAL else SPHERE
-        roundSections.sphere(section.center, section.radius, tint)
+            ?: if (isGoal) goalTint else SPHERE
+        // Fold exits have a larger walk-in volume. Mark its true footprint on the floor,
+        // and scale the orb and pedestal together to the original tutorial proportions.
+        val foldGoal = fold && isGoal
+        val goalScale = if (foldGoal) section.radius / section.source.radius else 1.0
+        val orbRadius = if (foldGoal) .40 * goalScale else section.radius
+        roundSections.sphere(section.center, orbRadius, tint)
         if (marker != null) addBeaconAnnotation(goalAnnotation, section, -frame.origin.z, tint, marker.reached)
-        if (isGoal) addGoalAnnotation(goalAnnotation, section, -frame.origin.z, goalTint, completed)
+        if (isGoal) {
+            if (fold) FoldScene.paintGoalRing(goalAnnotation, section, goalTint)
+            val pedestal = if (fold) max(.06, orbRadius + .07 * goalScale)
+                else orbRadius.coerceIn(.12, .45) + .07
+            addGoalAnnotation(goalAnnotation, section, -frame.origin.z, goalTint, completed, fold, pedestal)
+        }
     }
     return listOf(solids, edges, roundSections, goalAnnotation)
 }
 
 /** Paint is clipped to each exact convex section face; no trim spans a missing 4D section. */
-private fun addArchitecturalSurfaces(mesh: PaintedMesh, section: BoxSection, tint: Tint, floorY: Double) {
+private fun addArchitecturalSurfaces(mesh: PaintedMesh, section: BoxSection, floorY: Double) {
     val positions = section.mesh.positions
     val normals = section.mesh.normals
     var first = 0
@@ -317,12 +372,12 @@ private fun addArchitecturalSurfaces(mesh: PaintedMesh, section: BoxSection, tin
         val normal = normals[first]
         var end = first + 1
         while (end < positions.size && (normals[end] - normal).lengthSquared() < 1e-16) end++
-        addArchitecturalFace(mesh, positions.subList(first, end), normal, tint, floorY)
+        addArchitecturalFace(mesh, positions.subList(first, end), normal, floorY)
         first = end
     }
 }
 
-private fun addArchitecturalFace(mesh: PaintedMesh, polygon: List<Vec3>, normal: Vec3, tint: Tint, floorY: Double) {
+private fun addArchitecturalFace(mesh: PaintedMesh, polygon: List<Vec3>, normal: Vec3, floorY: Double) {
     if (polygon.size < 3) return
     val center = polygon.fold(Vec3.ZERO) { sum, point -> sum + point } * (1.0 / polygon.size)
     val rawU = if (abs(normal.y) < .92) Vec3(0.0, 1.0, 0.0).cross(normal)
@@ -336,10 +391,10 @@ private fun addArchitecturalFace(mesh: PaintedMesh, polygon: List<Vec3>, normal:
     if (min(width, height) < .16) return
     val inset = polygon.map { center + (it - center) * .955 }
     val left = inset.minOf { coordinate(it, u) }; val right = inset.maxOf { coordinate(it, u) }
-    val low = inset.minOf { coordinate(it, v) }; val high = inset.maxOf { coordinate(it, v) }
+    if (abs(normal.y) >= .92) return
     fun paint(points: List<Vec3>, color: Tint, offset: Double = .00045) {
         for (triangle in surfaceTriangles(points)) {
-            mesh.face(triangle.map { it + normal * offset }, normal, color, shaded = true)
+            mesh.face(triangle.map { it + normal * offset }, normal, color)
         }
     }
     fun rectangle(x0: Double, x1: Double, y0: Double, y1: Double, color: Tint, offset: Double = .00075) {
@@ -350,34 +405,14 @@ private fun addArchitecturalFace(mesh: PaintedMesh, polygon: List<Vec3>, normal:
         }
         paint(clipped, color, offset)
     }
-    paint(inset, tint)
-    if (abs(normal.y) >= .92) return // Roof and floor fields stay quiet.
-
     val floor = (floorY - center.y) / v.y
-    val footLow = max(low, floor + .035 / v.y)
-    val footHigh = min(high, floor + .26 / v.y)
-    rectangle(left, right, footLow, footHigh, GRAPHITE)
-    rectangle(left, right, footHigh, min(high, footHigh + .012 / v.y), METAL)
-    // A quiet service joint sits in the ordinary eye-level view, even on very tall walls.
-    rectangle(left, right, floor + 1.03 / v.y, floor + 1.043 / v.y, tint.dimmed(.72f))
-    // At most three panels per face, regardless of wall size: bounded geometry on mobile VR.
-    val panels = if (width > 3.2) 3 else if (width > 1.35) 2 else 1
-    for (division in 1 until panels) {
-        val x = left + (right - left) * division / panels
-        rectangle(x - .008, x + .008, low, high, GRAPHITE)
-        rectangle(x + .008, x + .012, low, high, PAPER.dimmed(.82f))
-    }
-    if (width > .55 && height > .55) {
-        val margin = min(.10, width * .07)
-        val top = min(high - min(.12, height * .09), floor + 1.47 / v.y)
-        val tabWidth = min(.38, width * .20)
-        rectangle(left + margin, left + margin + tabWidth, top - .045, top, SIGNAL.dimmed(.80f))
-        // Three short technical ticks read as a manufactured surface, without fake text.
-        for (tick in 0..2) {
-            val x = right - margin - .025 - tick * .044
-            rectangle(x - .018, x, top - .065, top - .018, GRAPHITE)
-        }
-        rectangle(left + margin, left + margin + tabWidth * .55, top - .074, top - .066, METAL)
+    val middle = (left + right) * .5
+    if (right - left < .60) return
+    // Clip the shared Fold wall graphics to the exact convex polygon, including
+    // walls only partially intersected by the slice. Keep all paint within 1 mm.
+    wallBands((right - left) * .5) { x,y,w,h,color,lift ->
+        rectangle(middle + x - w*.5, middle + x + w*.5,
+            floor + (y - h*.5)/v.y, floor + (y + h*.5)/v.y, color, if (lift==.0) .0004 else .0008)
     }
 }
 
@@ -488,32 +523,35 @@ private fun addPlayerZWReference(mesh: PaintedMesh, head: Vec3, floorY: Double) 
 }
 
 /** A navigational flag annotation at an actual visible goal section, never an off-slice ghost. */
-private fun addGoalAnnotation(mesh: PaintedMesh, goal: SphereSection, floorY: Double, tint: Tint, completed: Boolean) {
+private fun addGoalAnnotation(mesh: PaintedMesh, goal: SphereSection, floorY: Double, tint: Tint,
+                              completed: Boolean, fold: Boolean, radius: Double) {
     val base = Vec3(goal.center.x, floorY + .008, goal.center.z)
-    val radius = goal.radius.coerceIn(.12, .45) + .07
     mesh.housing(base, radius, radius, .040, GRAPHITE)
     mesh.housing(base + Vec3(0.0, .040, 0.0), radius * .96, radius * .96, .027, METAL)
     mesh.housing(base + Vec3(0.0, .067, 0.0), radius * .91, radius * .91, .014, PAPER)
     mesh.housing(base + Vec3(0.0, .081, 0.0), .045, .045, .045, GRAPHITE)
     mesh.housing(base + Vec3(0.0, .126, 0.0), .013, .013, 1.04, METAL)
     mesh.housing(base + Vec3(0.0, 1.166, 0.0), .018, .018, .022, PAPER)
+    // Every fold exit has a lateral approach. Face the corridor from either end of X.
+    fun offset(x: Double, y: Double, z: Double) = if (fold) Vec3(z, y, -x) else Vec3(x, y, z)
+    fun extents(x: Double, y: Double, z: Double) = if (fold) Vec3(z, y, x) else Vec3(x, y, z)
     for (height in listOf(.87, 1.10)) {
-        mesh.box(base + Vec3(.006, height, 0.0), Vec3(.025, .014, .022), GRAPHITE)
-        mesh.box(base + Vec3(.006, height, .024), Vec3(.008, .006, .003), PAPER)
-        mesh.box(base + Vec3(.006, height, -.024), Vec3(.008, .006, .003), PAPER)
+        mesh.box(base + offset(.006, height, 0.0), extents(.025, .014, .022), GRAPHITE)
+        mesh.box(base + offset(.006, height, .024), extents(.008, .006, .003), PAPER)
+        mesh.box(base + offset(.006, height, -.024), extents(.008, .006, .003), PAPER)
     }
-    val banner = base + Vec3(.018, .84, 0.0)
-    fun at(x: Double, y: Double, z: Double = 0.0) = banner + Vec3(x, y, z)
+    val banner = base + offset(.018, .84, 0.0)
+    fun at(x: Double, y: Double, z: Double = 0.0) = banner + offset(x, y, z)
     val outline = listOf(at(0.0, 0.0), at(.26, 0.0), at(.32, .06), at(.32, .27), at(.29, .30), at(0.0, .30))
-    mesh.plate(outline, Vec3(0.0, 0.0, 1.0), .014, GRAPHITE)
+    mesh.plate(outline, offset(0.0, 0.0, 1.0), .014, GRAPHITE)
     for (side in listOf(-1.0, 1.0)) {
-        val normal = Vec3(0.0, 0.0, side)
+        val normal = offset(0.0, 0.0, side)
         fun decal(points: List<Vec3>, color: Tint) = mesh.face(if (side > 0) points else points.reversed(), normal, color, shaded = true)
         val z = side * .0076
         decal(listOf(at(.018, .019, z), at(.250, .019, z), at(.301, .070, z),
-            at(.301, .261, z), at(.279, .282, z), at(.018, .282, z)), PAPER)
+            at(.301, .261, z), at(.279, .282, z), at(.018, .282, z)), if (fold) tint else PAPER)
         val graphicZ = side * .0082
-        decal(listOf(at(.026, .025, graphicZ), at(.061, .025, graphicZ), at(.061, .276, graphicZ), at(.026, .276, graphicZ)), tint)
+        decal(listOf(at(.026, .025, graphicZ), at(.061, .025, graphicZ), at(.061, .276, graphicZ), at(.026, .276, graphicZ)), if (fold) PAPER else tint)
         decal(listOf(at(.075, .044, graphicZ), at(.235, .044, graphicZ), at(.235, .057, graphicZ), at(.075, .057, graphicZ)), GRAPHITE)
         decal(listOf(at(.256, .081, graphicZ), at(.286, .112, graphicZ), at(.286, .262, graphicZ), at(.256, .262, graphicZ)), tint.dimmed(.78f))
         // Compact destination diamond: physical inset layers remain legible from either side.
@@ -522,11 +560,11 @@ private fun addGoalAnnotation(mesh: PaintedMesh, goal: SphereSection, floorY: Do
         decal(symbol, GRAPHITE)
         decal(listOf(at(.154, .127, side * .0088), at(.179, .161, side * .0088),
             at(.154, .195, side * .0088), at(.129, .161, side * .0088)), tint)
-        mesh.box(base + Vec3(0.0, .052, side * radius * .97), Vec3(radius * .45, .008, .005), tint)
+        mesh.box(base + offset(0.0, .052, side * radius * .97), extents(radius * .45, .008, .005), tint)
     }
     if (completed) {
-        val check = base + Vec3(.09, 1.24, 0.0)
-        mesh.line(check, check + Vec3(.06, -.06, 0.0), .014, tint)
-        mesh.line(check + Vec3(.06, -.06, 0.0), check + Vec3(.18, .08, 0.0), .014, tint)
+        val check = base + offset(.09, 1.24, 0.0)
+        mesh.line(check, check + offset(.06, -.06, 0.0), .014, tint)
+        mesh.line(check + offset(.06, -.06, 0.0), check + offset(.18, .08, 0.0), .014, tint)
     }
 }

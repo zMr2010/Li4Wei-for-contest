@@ -12,3 +12,18 @@ local.properties
 .env.*
 !.env.example
 __pycache__/
+
+# Local SDK, signing, packaging and Vibe Lab upload inputs
+/.planning/
+/docs/sessions/
+/.vibelab/
+/assets/
+/tmp/
+/releases/
+/.toolchain/
+*.apk
+*.aab
+*.jks
+*.keystore
+*.p12
+*.mobileprovision

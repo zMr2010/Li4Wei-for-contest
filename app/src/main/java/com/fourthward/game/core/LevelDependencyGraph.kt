@@ -118,6 +118,15 @@ class LevelDependencyGraph(
         val crossingEdges = edges.filter {
             nodesByIndex.getValue(it.fromIndex).row <= last && nodesByIndex.getValue(it.toIndex).row >= start
         }
+        val welcome = primaryAction == PalmAction.CONTEXT
+        val header = if (welcome) listOf(
+            NormalizedButtonRect(PalmAction.SETTINGS, .268, .010, .472, .074),
+            NormalizedButtonRect(PalmAction.TOGGLE_THEME, .48, .010, .72, .074),
+        ) else listOf(
+            NormalizedButtonRect(PalmAction.SETTINGS, .268, .010, .39, .074),
+            NormalizedButtonRect(PalmAction.TOGGLE_THEME, .58, .010, .765, .074),
+            NormalizedButtonRect(PalmAction.HOME, .405, .010, .565, .074),
+        )
         val buttons = visible.mapIndexed { slot, node ->
             val y = LevelMapWindow.centerY(node.row, start)
             NormalizedButtonRect(PalmPanelLayout.levelActions[slot],
@@ -127,10 +136,8 @@ class LevelDependencyGraph(
             NormalizedButtonRect(PalmAction.PREVIOUS_GROUP, .08, LevelMapWindow.CONTROLS_TOP, .33, LevelMapWindow.CONTROLS_BOTTOM),
             NormalizedButtonRect(primaryAction, .375, LevelMapWindow.CONTROLS_TOP, .625, LevelMapWindow.CONTROLS_BOTTOM),
             NormalizedButtonRect(PalmAction.NEXT_GROUP, .67, LevelMapWindow.CONTROLS_TOP, .92, LevelMapWindow.CONTROLS_BOTTOM),
-            NormalizedButtonRect(PalmAction.DRAW_AREA, .268, .010, .472, .074),
-            NormalizedButtonRect(PalmAction.TOGGLE_THEME, .48, .010, .72, .074),
-        )
-        val widthMeters = if (primaryAction == PalmAction.CONTEXT) .44 else LevelMapWindow.WIDTH_METERS
+        ) + header
+        val widthMeters = if (welcome) .44 else LevelMapWindow.WIDTH_METERS
         return LevelMapWindow(start, visible, crossingEdges,
             PalmPanelSpec(LevelMapWindow.WIDTH_DP, LevelMapWindow.HEIGHT_DP, widthMeters, buttons), rows.size)
     }

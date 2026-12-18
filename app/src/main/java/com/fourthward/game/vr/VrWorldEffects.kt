@@ -20,11 +20,11 @@ class VrWorldEffects {
     private var sceneKey: Pair<String, Long>? = null
     private var time = 0.0
     private var previousCompleted = false
-    private var previousDeaths = 0L
     private var previousCheckpoints = emptySet<String>()
     private val appearedAt = mutableMapOf<String, Double>()
     private val confirmedAt = mutableMapOf<String, Double>()
     private val guidance = StalledGuidance()
+    var rotationHintVisible = false; private set
     var rotationHintStarted = false; private set
 
     /**
@@ -45,8 +45,7 @@ class VrWorldEffects {
         val key = game.level.id to sceneRevision
         val checkpoints = game.completedCheckpointIds
         if (sceneKey != key) {
-            // Repeated failures at the same gate still count as time spent stuck.
-            if (sceneKey?.first != key.first || previousDeaths == game.deathCount) guidance.reset()
+            guidance.reset()
             time = 0.0
             appearedAt.clear()
             confirmedAt.clear()
@@ -54,16 +53,16 @@ class VrWorldEffects {
             previousCompleted = game.completed
             previousCheckpoints = checkpoints
         }
-        previousDeaths = game.deathCount
         val step = if (active && visible && deltaSeconds.isFinite()) deltaSeconds.coerceIn(0.0, .1) else 0.0
         time += step
         val cue = guidance.update(game, step, active && visible && showGuidance)
+        rotationHintVisible = cue is GuidanceCue.Turn
         rotationHintStarted = guidance.rotationHintStarted
 
         val checkpointByVolume = game.level.expedition?.checkpoints.orEmpty().associateBy { it.volume.id }
         val firstPending = game.level.expedition?.checkpoints?.firstOrNull { it.id !in checkpoints }?.id
         val sections = game.visibleSpheres().filter {
-            it.source.id == game.level.goal.id || it.source.id == "guide-light" || it.source.id in checkpointByVolume
+            it.source.id == game.level.goal.id || it.source.id in checkpointByVolume
         }.take(MAX_MARKERS)
         val currentIds = sections.mapTo(mutableSetOf()) { it.source.id }
         appearedAt.keys.retainAll(currentIds)
@@ -92,7 +91,6 @@ class VrWorldEffects {
             val id = section.source.id
             val checkpoint = checkpointByVolume[id]
             val goal = id == game.level.goal.id
-            val guide = id == "guide-light"
             val reached = if (goal) game.completed else checkpoint?.id in checkpoints
             val available = when {
                 goal -> game.goalReady
@@ -101,7 +99,6 @@ class VrWorldEffects {
             }
             val tint = when {
                 reached -> SUCCESS
-                guide -> SIGNAL
                 checkpoint != null -> Color.fromArgb(checkpoint.colorArgb)
                 else -> Color.fromArgb(game.level.goalColorArgb)
             }
@@ -109,11 +106,7 @@ class VrWorldEffects {
             val reveal = ease((time - appeared) / REVEAL_SECONDS)
             val strength = if (available) 1.0 else .22
             val phase = stablePhase(id)
-            if (guide) {
-                guideLight(mesh, section, game.trackedHead, tint, reveal, strength, phase)
-            } else {
-                landmark(mesh, section, -game.frame.origin.z, game.trackedHead, tint, reveal, strength, phase, goal)
-            }
+            landmark(mesh, section, -game.frame.origin.z, game.trackedHead, tint, reveal, strength, phase, goal)
             confirmedAt[id]?.let { confirmation(mesh, section, -game.frame.origin.z, time - it, tint) }
         }
         return mesh.finish()
@@ -200,25 +193,6 @@ class VrWorldEffects {
         // Detached guide rule stays below the glyph, rather than filling a solid panel.
         val rule = center - up * (glyphRadius + .035)
         mesh.line(rule - up * .075, rule - up * (.075 * (1 - reveal)), .0025, tint, alpha * .4)
-    }
-
-    private fun guideLight(
-        mesh: EffectMesh, section: SphereSection, head: Vec3, tint: Color,
-        reveal: Double, strength: Double, phase: Double,
-    ) {
-        val radius = section.radius + .055
-        val right = facingRight(section.center, head)
-        val up = Vec3(0.0, 1.0, 0.0)
-        val opacity = reveal * strength * (.53 + .12 * sin(time * 1.2 + phase))
-        // Open tracking corners follow the actual moving section, without changing its size.
-        for (x in listOf(-1.0, 1.0)) for (y in listOf(-1.0, 1.0)) {
-            val corner = section.center + right * (x * radius) + up * (y * radius)
-            mesh.line(corner, corner - right * (x * radius * .32 * reveal), .0025, tint, opacity)
-            mesh.line(corner, corner - up * (y * radius * .32 * reveal), .0025, tint, opacity)
-        }
-        val height = radius * sin(time * 1.25 + phase)
-        val point = section.center + right * (radius + .018) + up * height
-        mesh.lightLine(point - up * .012, point + up * .012, .003, tint, reveal * strength * .65)
     }
 
     private fun confirmation(mesh: EffectMesh, section: SphereSection, floorY: Double, age: Double, tint: Color) {
@@ -350,7 +324,6 @@ class VrWorldEffects {
         private const val MAX_MARKERS = 8
         const val MAX_VERTICES = 8192
         private val EMPTY = floatArrayOf()
-        private val SIGNAL = Color.fromArgb(0xfffffa00.toInt())
         private val SUCCESS = Color.fromArgb(0xff9ae3b1.toInt())
         private val GUIDE = Color.fromArgb(0xffa4e7ef.toInt())
         private val TRAIL = Color.fromArgb(0xffffec62.toInt())

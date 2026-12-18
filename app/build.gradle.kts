@@ -13,8 +13,8 @@ android {
         applicationId = "com.fourthward.game"
         minSdk = 35
         targetSdk = 35
-        versionCode = 8
-        versionName = "1.0.2"
+        versionCode = 18
+        versionName = "1.7.0"
 
         ndk { abiFilters.add("arm64-v8a") }
         externalNativeBuild {
@@ -45,7 +45,7 @@ android {
         compose = true
         prefab = true
     }
-    androidResources { noCompress += "m4a" }
+    androidResources { noCompress += listOf("m4a", "mp4") }
     externalNativeBuild {
         cmake {
             path = file("src/main/cpp/CMakeLists.txt")

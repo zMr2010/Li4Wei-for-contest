@@ -2,7 +2,7 @@
 
 - [UX is Fine — Motion Services](https://www.uxisfine.com/motion-services)：重点参考用户指定的 HUD elements 视频的分层出现、细线延伸、焦点迁移与节点点亮。页面八段原视频已按完整时间序列检查，主参考过渡另作密集帧检查。详细时间点、取舍和实现映射见 [MOTION-DESIGN.md](MOTION-DESIGN.md)。仅借鉴运动规律，不分发参考视频或复用游戏美术。
 
-- 用户提供的正式设计：玩家中心仿射切片 `world(q)=origin+Bθq`，旋转时调整 origin 保持玩家四维位置；Z/W 方向固定，虚拟平移只沿切片地面方向。
+- 原版几何设计：玩家中心仿射切片 `world(q)=origin+Bθq`，旋转时调整 origin 保持玩家四维位置；Z/W 方向固定，虚拟平移只沿切片地面方向。
 - `core/Geometry4.kt`、`FourthwardGame.kt`、`TutorialLevels.kt`：本项目原创真实半空间/超球求交、胶囊体碰撞与六关教程实现。渲染器只消费真实截面，旗标仅注释已相交的目标。
 - 用户的六面墙要求与 `core/TutorialLevels.kt`：第三关改为四周、顶部和底部共六面墙，封闭初始三维切片中的体积，保留沿第四维绕行后返回内部的真实通路。底面上缘 Z = −0.5、顶面下缘 Z = 2.8，所有墙在 Y 方向半厚度为 0.65；闭合面、完整目标区域、正常站立与顶底碰撞均有回归测试。
 - 用户的现实走动碰撞要求与 `core/FourthwardGame.kt`：现实地面走动使用连续胶囊体碰撞，求得允许的位移后，用仿射切片原点补偿被拒绝的位移。保留原始 OpenXR 头部/双眼位姿、头部旋转与手部坐标，使游戏位置停在墙前；被拒绝的距离不累积，短距离后退立即有效。
@@ -30,13 +30,13 @@
 
 此前 Fish 旁白版本的构建、111 项 JVM 测试、9 项 Fish 生成工具测试及 lint 通过，测试零失败、零错误、零跳过。讲解与六面墙的核心测试记录在 `.omo/evidence/six-faces-lessons-core/`，模型几何测试记录在 `.omo/evidence/lesson-scene/`。Fish 请求、缓存、错误脱敏和失败保护测试见 `.omo/evidence/fish-adapter/`；16 段 Fish 音频的解码和原生播放检查见 `.omo/evidence/fish-narration/`，先前 Tingting 记录保留在 `.omo/evidence/lesson-narration/`。模拟器原生 OpenXR 已验证逐步运行全部 16 步、回退、重播、冻结观察、失焦暂停/恢复及 MediaPlayer 播放；三关均可通关，第三关不旋转绕侧面仍被阻挡。此前完整 6DoF 位姿矩阵与双手输入验证边界见 README。真实硬件、双手触碰精度和头显音频听感仍需实测。
 
-## 章节树与运动扩展
+## 章节树与移山
 
-- 用户最新设计：移动章含原1–3、7–9；辨认章含原4–6；运动章先并列类比教学、再实际观察，随后追光/漂游之间/错峰门廊。完成移动章同时解锁两个互不依赖的分支；章内独立编号。
-- `LevelCatalog`、`LevelProgress.forLevels`、`LevelProgressStore.loadLevels`：底层旧ID与索引保留，显示/前进按章节顺序，已完成ID迁移保留，未完成关卡受章节先决条件与本章前关约束。`VrUiRenderer` / `PalmPanelLayout` / `VrGameBridge` 共用树形节点和六格章节按钮布局，独立纹理与真实悬停深度。
-- `MotionStudies` / `MotionLessonAnalogy`：正穿和斜穿超球的解析截面、倾斜立方盒与长盒的真实多面体求交，两侧共用四维中心运动的低维类比。只改变中心，不以动画缩放模拟截面。运动教程自由移动；辨认教程固定观察机制保留。
-- `MotionPuzzles` / `FourthwardGame.tickWorld`：引路球到路标等待、八秒周期漂游块和错峰开口；运动实体用固定大小和基底的平移扫掠体检测，接近玩家则停止时钟，路标保存/恢复位置、角度和运动时间。
-- 新增12段运动讲解沿用已确认Fish Audio音色与生成参数；原29段文本和音频不变，全部41段摘要校验。
+- `LevelCatalog` 与 `LevelProgress` 按稳定 ID 保留前两章的记录。第三章正式版仅保留 3-1。常规进度下，2-4 后可以进入移山，也可以继续折返挑战。
+- `StoneCourses` 定义石门遗迹的通路、轨道和石位。`StoneWorld` 构造四维实体。`StoneRun` 处理连续接触、位移和可选提示。各关通关条件统一为实际走进可见的金旗体积。
+- `StoneScene` 在当前截面标出轨道与石块状态。实体切面、门框和墙面来自项目内部的 `SectionPalette`、`SectionSign` 与 `VrSceneBuilder`，各章复用折返的配色和绘制方法。`StoneGraphTest` 独立枚举可达状态并验证所有分支还能离开。`StoneTraversalTest` 通过实际移动和追踪输入核对连续碰撞。
+- `FoldMapPanel` 在双眼共同前向上构造阅读位置。平视偏左，低头时地图向正中放大。图例、角度、提示与地图按钮单独布局。
+- 当前 3-1 的 [StoneMap](../app/src/main/java/com/fourthward/game/vr/StoneMap.kt) 从关卡通路、所在层和石块实际位置生成地图。移山的 [66 条语音](../app/src/main/assets/stone_voice/manifest.json) 用项目原有管理员参考音频和本地 Qwen3-TTS 合成。用 `python3 tools/generate-fold-narration.py --check --bank stone_voice` 校验，提示播放由 [StoneSpeech](../app/src/main/java/com/fourthward/game/vr/StoneSpeech.kt) 控制。
 
 ## 关卡依赖路线与界面细化
 
@@ -46,6 +46,19 @@
 
 ## 教程主线与可选挑战修订
 
-- 用户修正关卡依赖：九个教程必须依次完成，游玩关卡为可选支线。移动三挑战在 1-3 后并行解锁，运动三挑战在 3-3 后并行解锁；挑战不阻塞后续教程。
+- 用户修正关卡依赖：十个教程必须依次完成，游玩关卡为可选支线。移动三挑战在 1-3 后并行解锁，移山三挑战在 3-3 后并行解锁；挑战不阻塞后续教程。
 - `LevelCatalog` 统一教程分类、完整教程前缀与主线后继；`LevelProgress` 和 `LevelDependencyGraph` 共用这些前置条件。图上主线纵向，挑战向右平行展开；同章编号与旧存档稳定 ID 保留。
 - 「交错门廊」移除临近终点的第二路标，保留金色路标与两道门的几何，任务末段引导直接抵达出口。
+
+## 当前开发版的女管理员录音
+
+开发版保留实际播放的 61 段对白。17 段关内提示、40 段折返提示、4 段开场与回访对白使用项目已有的 `tools/voice-reference/l3_blocked.m4a` 作为声线参考，通过本地 MLX Audio 和 Qwen3-TTS 合成。前六课的 29 段备用讲解中，26 段保留原版文件及 Fish Audio 请求摘要。`l3_rotate_back`、`l3_return` 和 `l3_ready` 三段在纠正盒内外关系后以本地模型补录，沿用备用讲解的原响度。实际探索仍使用静音沙盘。各批次合成信息及音频摘要见 [guidance](../app/src/main/assets/guidance/manifest.json)、[fold_voice](../app/src/main/assets/fold_voice/manifest.json)、[narration](../app/src/main/assets/narration/manifest.json) 和 [opening](../app/src/main/assets/opening/manifest.json)。
+
+关内语音以 −16 LUFS 为目标，四段开场及回访对白目标为 −15.5 LUFS。`tools/master_narration.py` 负责处理与核验，`vr/GameSoundtrack.kt` 在游戏内控制循环音乐的常态音量和对白期间的音量。启动呼号沿用上一版。
+
+## 《把我折成光》破局版
+
+《理四维》原创歌曲《把我折成光》（Fold Me Into Light）。弦乐与竖琴使用 [VSCO 2 Community Edition 单音采样](https://github.com/sgossner/VSCO-2-CE/tree/440300901dfe9275fd84e0b7763af1f8443ae62e)，歌声使用 [CHiAKi](https://chiaki.ch/en/character/chiaki#chiaki-terms)。Vocal: CHiAKi (DiffSinger)
+
+- `music/section_loop.ogg` 是 48 kHz 双声道纯伴奏。将 150 秒母带的最后 2.65625 秒余音叠回开头，每轮 46 小节，共 7,072,500 个采样帧，响度约 −16.86 LUFS。
+- `opening/pv.mp4` 是《第六面》90 秒演唱剪辑。沿用 2560 × 1440、24 fps 画面，按剧情混合歌曲、管理员解说、现场对白和环境声。播放影片及片后引导时，游戏循环音乐暂停。

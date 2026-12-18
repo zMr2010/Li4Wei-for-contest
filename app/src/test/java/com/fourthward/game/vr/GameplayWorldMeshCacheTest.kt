@@ -75,14 +75,4 @@ class GameplayWorldMeshCacheTest {
         assertEquals(Vec3.ZERO, updated.translation)
         assertTrue(checkNotNull(updated.mesh).vertices.size > original.vertices.size)
     }
-
-    @Test fun changingAnimatedWorldRegeneratesTheVisibleSection() {
-        val animated = TutorialLevels.all().first { it.motionTopic != null }
-        val game = FourthwardGame(listOf(animated))
-        val cache = GameplayWorldMeshCache()
-        assertNotNull(cache.update(game).mesh)
-        assertNull(cache.update(game).mesh)
-        assertTrue(game.tickWorld(.1))
-        assertNotNull(cache.update(game).mesh)
-    }
 }
